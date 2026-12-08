@@ -24,9 +24,10 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+// 팀원: 김원준 (22011679) - server.c 소켓 프로그래밍 담당
+// 팀원: 김성주 (22011743) - client.c 소켓 프로그래밍 담당
 // Linux/WSL 클라이언트: UDP 소켓은 직접 다루고 QUIC/TLS/HTTP/3 처리는 quiche에 맡긴다.
 // 요청 하나마다 새 QUIC 연결을 만들며, chat 모드는 2초마다 /events를 다시 읽는다.
-// Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>

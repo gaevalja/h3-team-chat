@@ -137,13 +137,12 @@ make cert
 
 `src/client.c`의 `open_udp()`는 서버 주소를 해석하고 UDP 소켓을 연결해 로컬 주소를 얻습니다. `make_connection()`은 초대 파일 인증서를 신뢰 기준으로 QUIC/TLS를 설정합니다. `flush_packets()`와 `receive_packets()`는 quiche 패킷을 UDP로 주고받고, `perform()`은 QUIC 타이머·핸드셰이크·HTTP/3 이벤트를 진행합니다. `send_body()`는 파일을 16KiB 단위로 읽으며 흐름 제어 때문에 남은 청크를 기억합니다. `process_events()`는 HTTP/3 응답과 `Content-Length`를 확인하고, 다운로드는 새 파일로만 저장하며 실패 시 삭제합니다. `chat()`은 `/join`·`/events`·`/message`·`/leave`를 사용해 접속 상태와 대화를 처리합니다.
 
-과제 제출은 소스 코드, Makefile, README를 담은 ZIP으로 하세요. **팀원 이름·학번·실제 담당 작업**을 아래 표와 `src/`의 `Team: TODO` 주석에 채워야 합니다. 현재는 사용자 정보가 없어 자리표시자입니다. 컴파일된 바이너리, `cert.key`, `invite.txt`는 소스 제출물에 포함하지 마세요.
+과제 제출은 소스 코드, Makefile, README를 담은 ZIP으로 하세요. 팀원 이름·학번·담당 업무는 아래 표와 소스 파일 상단 주석에 기재했습니다. 컴파일된 바이너리, `cert.key`, `invite.txt`는 소스 제출물에 포함하지 마세요.
 
 | 이름 | 학번 | 실제 담당 작업 |
 | --- | --- | --- |
-| TODO | TODO | UDP/QUIC 서버 통합 |
-| TODO | TODO | HTTP/3 요청 처리와 채팅 기록 |
-| TODO | TODO | 파일 전송, 클라이언트, 시연 |
+| 김원준 | 22011679 | `server.c` 소켓 프로그래밍 |
+| 김성주 | 22011743 | `client.c` 소켓 프로그래밍 |
 
 ## 프로토콜과 범위
 

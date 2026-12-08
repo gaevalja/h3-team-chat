@@ -24,6 +24,9 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+// 팀원: 김원준 (22011679) - server.c 소켓 프로그래밍 담당
+// 팀원: 김성주 (22011743) - client.c 소켓 프로그래밍 담당
+
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +62,6 @@
 #define MAX_PARTICIPANTS 32
 #define PRESENCE_SECONDS 15
 
-// Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 // UDP 소켓은 직접 다루고 QUIC/TLS/HTTP/3의 프로토콜 상태는 quiche가 관리한다.
 // 서버는 하나의 공용 방을 제공한다. 채팅 기록은 메모리, 일반 파일은 data/에 저장한다.
 
