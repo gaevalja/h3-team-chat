@@ -4,7 +4,7 @@ Tailscale 네트워크에서 채팅과 사진·녹음 파일을 주고받는 HTT
 
 ## 다운로드
 
-[최신 Release](https://github.com/nighthawk-761/h3-team-chat/releases/latest)에서 사용하는 PC에 맞는 파일을 받으세요. GitHub의 **Code → Download ZIP**은 실행 파일이 없는 소스 코드입니다.
+[최신 Release](https://github.com/nighthawk-761/h3-team-chat/releases/latest)의 **Assets**에서 사용하는 PC에 맞는 ZIP을 클릭해 받으세요. Windows에서는 다운로드한 ZIP을 우클릭해 **모두 압축 풀기**를 선택합니다. GitHub의 **Code → Download ZIP**은 실행 파일이 없는 소스 코드입니다.
 
 | 파일 | 들어 있는 것 | 필요한 PC |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ Windows PC 두 대를 클라이언트로 쓸 수 있습니다. **서버는 Linux
 
 ### 서버가 WSL2인 경우
 
-Windows Tailscale과 WSL2의 기본 NAT 조합에서는 HTTP/3 UDP 수신이 되지 않을 수 있습니다. Windows 11의 [WSL mirrored networking](https://learn.microsoft.com/windows/wsl/networking)을 설정합니다.
+Windows Tailscale과 WSL2의 기본 NAT 조합에서는 HTTP/3 UDP 수신이 되지 않을 수 있습니다. Windows 11 22H2 이상의 [WSL mirrored networking](https://learn.microsoft.com/windows/wsl/networking)을 설정합니다.
 
 1. PowerShell에서 `notepad $env:USERPROFILE\.wslconfig`를 실행합니다. 기존 설정을 보존하면서 `[wsl2]` 항목에 `networkingMode=mirrored`를 넣습니다. 파일이 없다면 다음 내용으로 만듭니다.
 
@@ -38,9 +38,10 @@ Windows Tailscale과 WSL2의 기본 NAT 조합에서는 HTTP/3 UDP 수신이 되
 
 ## 서버 실행
 
-WSL/Linux에서 WSL용 ZIP을 풀고, 압축을 푼 폴더로 이동합니다.
+WSL/Linux에서 다음 명령으로 WSL용 ZIP을 받고, 압축을 푼 폴더로 이동합니다. `curl`이 없다면 먼저 `sudo apt install curl`을 실행하세요.
 
 ```sh
+curl -fL -o h3chat-wsl-ubuntu22.04-x64.zip https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.zip
 unzip h3chat-wsl-ubuntu22.04-x64.zip
 cd h3chat-wsl
 ./h3chat.sh server server-name.tailnet.ts.net 0.0.0.0
@@ -48,7 +49,7 @@ cd h3chat-wsl
 
 Linux PC에 Tailscale을 직접 설치했다면 마지막 인수로 `0.0.0.0` 대신 그 PC의 Tailscale IPv4 주소를 쓰는 것이 좋습니다(`tailscale ip -4`로 확인). 명령이 처음 실행될 때 `cert.crt`, `cert.key`, `invite.txt`가 생성됩니다. 서버 터미널은 켜 둡니다.
 
-**`invite.txt`만** 신뢰할 수 있는 방법으로 팀원에게 전달하세요. `cert.key`는 서버 밖으로 보내거나 GitHub에 올리면 안 됩니다. 인증서 유효 기간은 7일입니다. 만료되면 서버를 중지하고 새 폴더에 ZIP을 다시 풀어 서버 명령을 실행한 뒤, 새 `invite.txt`를 팀원에게 전달하세요.
+**`invite.txt`만** 신뢰할 수 있는 방법으로 팀원에게 전달하세요. WSL과 같은 Windows PC로 복사할 때는 WSL에서 `explorer.exe .`를 실행해 열린 탐색기에서 `invite.txt`를 복사할 수 있습니다. 다른 PC에는 사설 파일 전송 등 신뢰할 수 있는 경로를 사용하세요. `cert.key`는 서버 밖으로 보내거나 GitHub에 올리면 안 됩니다. 인증서 유효 기간은 7일입니다. 만료되면 서버를 중지하고 새 폴더에 ZIP을 다시 풀어 서버 명령을 실행한 뒤, 새 `invite.txt`를 팀원에게 전달하세요.
 
 ## Windows 클라이언트
 
