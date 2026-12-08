@@ -43,6 +43,8 @@ cd h3chat-wsl
 ./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef received.mp4
 ```
 
+이 저장소의 `native-linux-client` 브랜치를 소스에서 빌드하면 `chat` 명령으로 대화형 모드를 사용할 수 있습니다. 위 Release 압축 파일은 기존 릴리스이므로 새 기능은 포함하지 않습니다.
+
 `file`을 실행하면 32자리 ID가 출력됩니다. 상대는 `list`에서 같은 ID를 확인한 뒤 **예시의 `0123456789abcdef0123456789abcdef`를 실제 ID로 바꿔** `get`을 실행합니다. `photo`·`voice`는 최대 128KiB이므로 큰 사진·음성은 `file`로 보내세요. 일반 파일은 서버의 `data/`에 저장됩니다. 대용량 전송에는 속도 제한이 없으므로 PC·네트워크에 부하가 걸릴 수 있습니다. 처음에는 작은 파일로 연결을 확인하세요.
 
 ## 다운로드
@@ -113,9 +115,12 @@ cd h3chat-wsl
 ./h3chat.sh join invite.txt alice file large-video.mp4
 ./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef received-video.mp4
 ./h3chat.sh join invite.txt alice get 2 downloaded.png
+./h3chat.sh join invite.txt alice chat
 ```
 
-사용자 이름은 영문·숫자·밑줄 1~20자입니다. 텍스트는 최대 1KiB, JPG/PNG 사진과 OGG/WAV 녹음 파일은 최대 128KiB입니다. 큰 사진·음성도 일반 파일처럼 `file`로 보낼 수 있습니다. 일반 파일은 **최대 16GiB**이며 업로드와 다운로드 중 전체 파일을 메모리에 올리지 않습니다. `get`은 기존 파일을 덮어쓰지 않고, 전송이 실패하면 불완전한 다운로드 파일을 삭제합니다. 새 메시지는 `list`를 다시 실행해 확인합니다. 음성은 녹음 파일 전송이며 실시간 통화는 아닙니다.
+사용자 이름은 영문·숫자·밑줄 1~20자입니다. 텍스트는 최대 1KiB, JPG/PNG 사진과 OGG/WAV 녹음 파일은 최대 128KiB입니다. 큰 사진·음성도 일반 파일처럼 `file`로 보낼 수 있습니다. 일반 파일은 **최대 16GiB**이며 업로드와 다운로드 중 전체 파일을 메모리에 올리지 않습니다. `get`은 기존 파일을 덮어쓰지 않고, 전송이 실패하면 불완전한 다운로드 파일을 삭제합니다. 음성은 녹음 파일 전송이며 실시간 통화는 아닙니다.
+
+`chat`은 입력한 한 줄을 메시지로 보내고, 2초마다 서버의 `/events`를 다시 읽어 새 항목을 출력합니다. `/list`는 즉시 새로 고침, `/help`는 명령 안내, `/quit`는 종료입니다. 각 새로 고침은 새 QUIC 연결을 사용하며 서버의 최근 100개 기록만 볼 수 있습니다. `file`과 `get`은 표준 오류에 진행률·평균 MiB/s·QUIC 패킷 수·손실·RTT·혼잡 윈도우·재전송 바이트를 표시합니다. 다른 명령의 QUIC 통계도 `H3_STATS=1 ./bin/client localhost 4433 alice list`처럼 켤 수 있습니다.
 
 일반 파일은 서버 배포 폴더의 `data/`에 저장됩니다. 서버와 수신 PC에 파일 크기만큼 디스크 여유 공간이 필요합니다. 서버를 다시 시작해도 `data/`의 파일은 남고 ID로 받을 수 있지만, 최근 100개 항목의 메모리 기록은 사라지므로 ID를 별도로 보관하세요. 파일은 자동 삭제되지 않습니다. 이어받기 기능은 없어 전송이 끊기면 다시 시작해야 합니다. 서버 저장 공간은 운영자가 관리해야 합니다.
 
@@ -133,17 +138,27 @@ Tailscale 없이 WSL/Linux 한 PC에서 기능을 확인하려면 두 터미널�
 
 ## 소스 빌드와 과제 제출
 
-소스는 이 저장소의 **Code → Download ZIP** 또는 `git clone`으로 받습니다. Linux/WSL 빌드에는 C 컴파일러, `make`, Git, Rust/Cargo 1.88+, CMake, OpenSSL, `libev-dev`, `uthash-dev`가 필요합니다. 첫 `make`는 고정된 quiche 버전과 Rust 의존성을 내려받아 빌드합니다.
+소스는 이 저장소의 **Code → Download ZIP** 또는 `git clone`으로 받습니다. Linux/WSL 빌드에는 C 컴파일러, `make`, Git, Rust/Cargo 1.88+, CMake, OpenSSL, `libev-dev`, `uthash-dev`, `pkg-config`, libclang이 필요합니다. 첫 `make`는 고정된 quiche 버전과 Rust 의존성을 내려받아 빌드합니다. Ubuntu 26.04 x86-64에서는 다음처럼 이 브랜치를 빌드할 수 있습니다.
 
 ```sh
-sudo apt install build-essential git cmake openssl libev-dev uthash-dev
+git clone https://github.com/nighthawk-761/h3-team-chat.git
+cd h3-team-chat
+git switch native-linux-client
+sudo apt update
+sudo apt install build-essential git cmake openssl libev-dev uthash-dev pkg-config libclang-dev cargo rustc
 make
 make cert
 ./tests/smoke.sh
 ./tests/launcher-smoke.sh
 ```
 
-Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 2022 C++ 도구의 **Developer Command Prompt**에서 `build-windows.cmd`를 실행합니다. 결과물은 `bin\h3chat-win.exe`와 `bin\h3chat-relay-win.exe`입니다. 소스에서 WSL 자동 서버를 실행할 때는 Windows 빌드의 `h3chat-relay-win.exe`를 WSL 프로젝트의 `bin/`에도 복사하세요. WSL 배포 파일에는 이미 들어 있습니다. Linux C 서버·클라이언트는 `socket()`/`recvfrom()`/`sendto()`를 사용하고 quiche가 QUIC·TLS·HTTP/3를 처리합니다. Windows 클라이언트는 OS의 WinHTTP를 사용합니다.
+팀 저장소에 이 브랜치가 아직 업로드되지 않았다면 작업 PC의 로컬 브랜치를 사용합니다. 서버는 `./h3chat.sh server`(Tailscale 자동 설정) 또는 로컬 시험용 `./h3chat.sh server localhost localhost`로 시작합니다. 다른 터미널에서 서버가 만든 `invite.txt`로 `./h3chat.sh join invite.txt alice chat`을 실행합니다. `make cert`는 직접 `bin/server`를 테스트할 때만 필요하며, `h3chat.sh server`는 인증서를 자동 생성합니다.
+
+Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 2022 C++ 도구의 **Developer Command Prompt**에서 `build-windows.cmd`를 실행합니다. 결과물은 `bin\h3chat-win.exe`와 `bin\h3chat-relay-win.exe`입니다. 소스에서 WSL 자동 서버를 실행할 때는 Windows 빌드의 `h3chat-relay-win.exe`를 WSL 프로젝트의 `bin/`에도 복사하세요. WSL 배포 파일에는 이미 들어 있습니다. Linux C 서버는 libev와 quiche, 이 브랜치의 Linux 클라이언트는 `poll()`·UDP 소켓·quiche를 사용합니다. Windows 클라이언트는 OS의 WinHTTP를 사용합니다.
+
+### 이 브랜치의 Linux 클라이언트 구현
+
+기존 `src/server.c`, `src/client_win.cpp`, HTTP 경로와 `h3chat.sh`의 초대 파일 형식은 그대로 사용합니다. 기존 Linux 클라이언트의 libev 콜백·전역 요청 상태는 `src/client.c`의 요청별 상태와 `poll()` 이벤트 루프로 교체했습니다. `open_udp()`는 서버 주소를 해석하고 UDP 소켓을 연결해 로컬 주소를 얻습니다. `make_connection()`은 초대 파일 인증서를 신뢰 기준으로 QUIC/TLS를 설정합니다. `flush_packets()`와 `receive_packets()`는 quiche 패킷을 UDP로 주고받고, `perform()`은 QUIC 타이머·핸드셰이크·HTTP/3 이벤트를 진행합니다. `send_body()`는 파일을 16KiB 단위로 읽으며 흐름 제어 때문에 남은 청크를 기억합니다. `process_events()`는 HTTP/3 응답과 `Content-Length`를 확인하고, 다운로드는 새 파일로만 저장하며 실패 시 삭제합니다. `chat()`은 기존 `/message`와 `/events`를 반복 사용합니다. 서버 프로토콜을 확장하지 않았으므로 기존 Windows 클라이언트와 같은 대화 및 파일을 공유합니다.
 
 과제 제출은 소스 코드, Makefile, README를 담은 ZIP으로 하세요. **팀원 이름·학번·실제 담당 작업**을 아래 표와 `src/`의 `Team: TODO` 주석에 채워야 합니다. 현재는 사용자 정보가 없어 자리표시자입니다. 컴파일된 바이너리, `cert.key`, `invite.txt`는 소스 제출물에 포함하지 마세요.
 

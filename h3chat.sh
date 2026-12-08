@@ -4,7 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 usage() {
     echo "server: $0 server [<MagicDNS-name> <bind-address>]" >&2
-    echo "client: $0 join <invite.txt> <user> <list|send|photo|voice|file|get> [args]" >&2
+    echo "client: $0 join <invite.txt> <user> <list|send|photo|voice|file|get|chat> [args]" >&2
     exit 2
 }
 

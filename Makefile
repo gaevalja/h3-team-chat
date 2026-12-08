@@ -4,7 +4,8 @@ QUICHE_REV = 499e8a28828880b43b9c1b4d4a8f9a85c5a98e39
 EV_ROOT ?= /usr
 CERT_HOST ?= localhost
 CFLAGS = -std=c11 -O2 -Wall -Wextra -fno-strict-aliasing -D_GNU_SOURCE -I$(QUICHE_DIR)/quiche/include -I$(EV_ROOT)/include
-LDFLAGS = -L$(EV_ROOT)/lib/x86_64-linux-gnu -Wl,-Bstatic -lev -Wl,-Bdynamic -lstdc++ -ldl -lpthread -lm
+LDFLAGS = -lstdc++ -ldl -lpthread -lm
+SERVER_LDFLAGS = -L$(EV_ROOT)/lib/x86_64-linux-gnu -Wl,-Bstatic -lev -Wl,-Bdynamic $(LDFLAGS)
 
 .PHONY: all deps cert clean
 all: bin/server bin/client
@@ -21,7 +22,7 @@ deps: $(QUICHE_DIR)/target/release/libquiche.a
 
 bin/server: src/server.c $(QUICHE_DIR)/target/release/libquiche.a
 	mkdir -p bin
-	$(CC) $(CFLAGS) -o $@ $< $(QUICHE_DIR)/target/release/libquiche.a $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $< $(QUICHE_DIR)/target/release/libquiche.a $(SERVER_LDFLAGS)
 
 bin/client: src/client.c $(QUICHE_DIR)/target/release/libquiche.a
 	mkdir -p bin
