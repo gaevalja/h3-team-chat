@@ -15,6 +15,11 @@ sleep 1
 "$tmp/h3chat.sh" join "$tmp/invite.txt" bob list > "$tmp/events.txt"
 grep -q 'alice | text | hello from launcher' "$tmp/events.txt"
 
+printf '/quit\n' | "$tmp/h3chat.sh" chat "$tmp/invite.txt" alice > "$tmp/chat.txt"
+"$tmp/h3chat.sh" join "$tmp/invite.txt" bob list > "$tmp/after-chat.txt"
+grep -q 'alice | joined |' "$tmp/after-chat.txt"
+grep -q 'alice | left |' "$tmp/after-chat.txt"
+
 { printf 'wrong-host\n'; sed '1d' "$tmp/invite.txt"; } > "$tmp/wrong-invite.txt"
 if "$tmp/h3chat.sh" join "$tmp/wrong-invite.txt" bob list > /dev/null 2>&1; then
     echo 'mismatched invite accepted' >&2

@@ -36,6 +36,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -53,6 +54,8 @@
 #define MAX_ITEMS 100
 #define MAX_FILE_BYTES (16ULL * 1024 * 1024 * 1024)
 #define FILE_CHUNK 16384
+#define MAX_PARTICIPANTS 32
+#define PRESENCE_SECONDS 15
 
 // Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 // UDP 소켓은 직접 다루고, QUIC/TLS/HTTP/3의 프로토콜 상태는 quiche가 관리한다.
@@ -62,6 +65,7 @@ struct request {
     char method[8];
     char path[64];
     char user[32];
+    char client_id[33];
     char content_type[32];
     char content_length[32];
     uint8_t *body;
@@ -104,6 +108,13 @@ static struct item items[MAX_ITEMS];
 static size_t item_count = 0;
 static int next_id = 1;
 static char data_dir[PATH_MAX];
+
+struct participant {
+    char id[33];
+    char user[32];
+    time_t last_seen;
+};
+static struct participant participants[MAX_PARTICIPANTS];
 
 #define MAX_TOKEN_LEN \
     sizeof("quiche") - 1 + \
@@ -297,6 +308,8 @@ static int for_each_header(uint8_t *name, size_t name_len,
         dest = req->path; cap = sizeof(req->path);
     } else if (name_len == 6 && memcmp(name, "x-user", 6) == 0) {
         dest = req->user; cap = sizeof(req->user);
+    } else if (name_len == 11 && memcmp(name, "x-client-id", 11) == 0) {
+        dest = req->client_id; cap = sizeof(req->client_id);
     } else if (name_len == 12 && memcmp(name, "content-type", 12) == 0) {
         dest = req->content_type; cap = sizeof(req->content_type);
     } else if (name_len == 14 && memcmp(name, "content-length", 14) == 0) {
@@ -490,6 +503,37 @@ static struct item *new_item(void) {
     return it;
 }
 
+static struct participant *find_participant(const char *id) {
+    for (size_t i = 0; i < MAX_PARTICIPANTS; i++)
+        if (participants[i].id[0] != '\0' && strcmp(participants[i].id, id) == 0)
+            return &participants[i];
+    return NULL;
+}
+
+static void presence_event(const char *user, const char *kind) {
+    struct item *it = new_item();
+    snprintf(it->user, sizeof(it->user), "%s", user);
+    snprintf(it->kind, sizeof(it->kind), "%s", kind);
+}
+
+static void expire_participants(void) {
+    time_t now = time(NULL);
+    for (size_t i = 0; i < MAX_PARTICIPANTS; i++) {
+        struct participant *p = &participants[i];
+        if (p->id[0] != '\0' && now - p->last_seen > PRESENCE_SECONDS) {
+            presence_event(p->user, "left");
+            memset(p, 0, sizeof(*p));
+        }
+    }
+}
+
+static size_t online_count(void) {
+    size_t count = 0;
+    for (size_t i = 0; i < MAX_PARTICIPANTS; i++)
+        if (participants[i].id[0] != '\0') count++;
+    return count;
+}
+
 static void open_blob_request(struct request *req) {
     req->blob = true;
     if (!valid_user(req->user) || !parse_file_size(req->content_length, &req->expected_size)) {
@@ -514,6 +558,53 @@ static void open_blob_request(struct request *req) {
 
 static void handle_request(struct conn_io *conn_io, struct request *req) {
     // 스트림에서 완성된 요청을 경로별로 처리한다. 기록은 메모리에만 보관한다.
+    expire_participants();
+    if (strcmp(req->method, "POST") == 0 &&
+        (strcmp(req->path, "/join") == 0 || strcmp(req->path, "/leave") == 0)) {
+        if (!valid_user(req->user) || !valid_file_id(req->client_id)) {
+            reply(conn_io, req->stream_id, "400", "text/plain", (uint8_t *) "invalid identity\n", 17);
+            return;
+        }
+        struct participant *p = find_participant(req->client_id);
+        if (strcmp(req->path, "/leave") == 0) {
+            if (p == NULL || strcmp(p->user, req->user) != 0) {
+                reply(conn_io, req->stream_id, "404", "text/plain", (uint8_t *) "not joined\n", 11);
+                return;
+            }
+            presence_event(p->user, "left");
+            memset(p, 0, sizeof(*p));
+            reply(conn_io, req->stream_id, "200", "text/plain", (uint8_t *) "left\n", 5);
+            return;
+        }
+        if (p != NULL) {
+            if (strcmp(p->user, req->user) != 0) {
+                reply(conn_io, req->stream_id, "409", "text/plain", (uint8_t *) "ID already joined\n", 18);
+                return;
+            }
+            p->last_seen = time(NULL);
+            reply(conn_io, req->stream_id, "200", "text/plain", (uint8_t *) "joined\n", 7);
+            return;
+        }
+        for (size_t i = 0; i < MAX_PARTICIPANTS; i++) {
+            if (strcmp(participants[i].user, req->user) == 0) {
+                reply(conn_io, req->stream_id, "409", "text/plain", (uint8_t *) "nickname in use\n", 16);
+                return;
+            }
+        }
+        for (size_t i = 0; i < MAX_PARTICIPANTS; i++) {
+            if (participants[i].id[0] == '\0') {
+                p = &participants[i];
+                snprintf(p->id, sizeof(p->id), "%s", req->client_id);
+                snprintf(p->user, sizeof(p->user), "%s", req->user);
+                p->last_seen = time(NULL);
+                presence_event(p->user, "joined");
+                reply(conn_io, req->stream_id, "201", "text/plain", (uint8_t *) "joined\n", 7);
+                return;
+            }
+        }
+        reply(conn_io, req->stream_id, "503", "text/plain", (uint8_t *) "room full\n", 10);
+        return;
+    }
     if (req->blob) {
         if (req->failed || req->received_size != req->expected_size) {
             const char *message = "upload failed\n";
@@ -561,8 +652,21 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         return;
     }
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/events") == 0) {
+        struct participant *self = find_participant(req->client_id);
+        if (self != NULL && strcmp(self->user, req->user) == 0)
+            self->last_seen = time(NULL);
         char output[65536];
-        size_t used = 0;
+        size_t used = (size_t) snprintf(output, sizeof(output), "online: %zu | ", online_count());
+        bool first_online = true;
+        for (size_t i = 0; i < MAX_PARTICIPANTS; i++) {
+            if (participants[i].id[0] == '\0') continue;
+            int n = snprintf(output + used, sizeof(output) - used, "%s%s",
+                             first_online ? "" : ", ", participants[i].user);
+            if (n < 0 || (size_t) n >= sizeof(output) - used) break;
+            used += (size_t) n;
+            first_online = false;
+        }
+        output[used++] = '\n';
         for (size_t i = 0; i < item_count; i++) {
             struct item *it = &items[i];
             int n = snprintf(output + used, sizeof(output) - used, "%d | %s | %s | ",
@@ -580,7 +684,7 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
                              (char *) it->body, it->file_size);
                 if (n < 0 || (size_t) n >= sizeof(output) - used) break;
                 used += (size_t) n;
-            } else {
+            } else if (strcmp(it->kind, "photo") == 0 || strcmp(it->kind, "voice") == 0) {
                 n = snprintf(output + used, sizeof(output) - used, "download: /file/%d", it->id);
                 if (n < 0 || (size_t) n >= sizeof(output) - used) break;
                 used += (size_t) n;
@@ -603,7 +707,8 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         sscanf(req->path, "/file/%d%n", &file_id, &consumed) == 1 &&
         file_id > 0 && req->path[consumed] == '\0') {
         for (size_t i = 0; i < item_count; i++) {
-            if (items[i].id == file_id && strcmp(items[i].kind, "text") != 0) {
+            if (items[i].id == file_id &&
+                (strcmp(items[i].kind, "photo") == 0 || strcmp(items[i].kind, "voice") == 0)) {
                 reply(conn_io, req->stream_id, "200", items[i].content_type,
                       items[i].body, items[i].body_len);
                 return;

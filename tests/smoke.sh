@@ -40,6 +40,25 @@ sleep 1
 ./bin/client localhost 44433 bob get "$file_id" "$tmp/after-restart.bin"
 cmp "$tmp/large.bin" "$tmp/after-restart.bin"
 
+H3_CLIENT_ID=11111111111111111111111111111111 ./bin/client localhost 44433 alice enter > "$tmp/alice-enter.txt"
+H3_CLIENT_ID=22222222222222222222222222222222 ./bin/client localhost 44433 bob enter > "$tmp/bob-enter.txt"
+./bin/client localhost 44433 alice list > "$tmp/online.txt"
+grep -q '^online: 2 | alice, bob$' "$tmp/online.txt"
+grep -q 'alice | joined |' "$tmp/online.txt"
+grep -q 'bob | joined |' "$tmp/online.txt"
+if H3_CLIENT_ID=33333333333333333333333333333333 ./bin/client localhost 44433 alice enter > /dev/null 2>&1; then
+    echo 'duplicate nickname was accepted' >&2
+    exit 1
+fi
+H3_CLIENT_ID=22222222222222222222222222222222 ./bin/client localhost 44433 bob leave > "$tmp/bob-left.txt"
+./bin/client localhost 44433 alice list > "$tmp/after-leave.txt"
+grep -q '^online: 1 | alice$' "$tmp/after-leave.txt"
+grep -q 'bob | left |' "$tmp/after-leave.txt"
+sleep 16
+./bin/client localhost 44433 bob list > "$tmp/expired.txt"
+grep -q '^online: 0 | $' "$tmp/expired.txt"
+grep -q 'alice | left |' "$tmp/expired.txt"
+
 if ./bin/client localhost 44433 bad-user send test > /dev/null; then
     echo 'invalid username was accepted' >&2
     exit 1

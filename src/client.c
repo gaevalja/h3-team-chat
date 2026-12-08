@@ -26,6 +26,7 @@
 
 // Linux client implementation for H3 Team Chat.
 // Protocol paths and headers are shared with the original server and Windows client.
+// Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -91,6 +92,9 @@ struct connection {
     quiche_h3_conn *h3;
 };
 
+static bool chat_session = false;
+static uint16_t chat_port = 0;
+
 static double now_seconds(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -127,14 +131,39 @@ static int open_udp(struct connection *c, const char *port) {
     for (struct addrinfo *p = list; p != NULL; p = p->ai_next) {
         int fd = socket(p->ai_family, SOCK_DGRAM, IPPROTO_UDP);
         if (fd < 0) continue;
+        if (chat_session && chat_port != 0) {
+            // WSL 중계가 주기적인 새 QUIC 연결을 같은 클라이언트로 인식하게 UDP 포트를 재사용한다.
+            struct sockaddr_storage local = {0};
+            socklen_t local_len;
+            if (p->ai_family == AF_INET) {
+                struct sockaddr_in *addr = (struct sockaddr_in *) &local;
+                addr->sin_family = AF_INET;
+                addr->sin_port = chat_port;
+                local_len = sizeof(*addr);
+            } else if (p->ai_family == AF_INET6) {
+                struct sockaddr_in6 *addr = (struct sockaddr_in6 *) &local;
+                addr->sin6_family = AF_INET6;
+                addr->sin6_port = chat_port;
+                local_len = sizeof(*addr);
+            } else { close(fd); continue; }
+            if (bind(fd, (struct sockaddr *) &local, local_len) != 0) {
+                close(fd);
+                continue;
+            }
+        }
         // connect() chooses a real local address and rejects packets from other peers.
         if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
             c->fd = fd;
             memcpy(&c->peer, p->ai_addr, p->ai_addrlen);
             c->peer_len = p->ai_addrlen;
             c->local_len = sizeof(c->local);
-            if (getsockname(fd, (struct sockaddr *) &c->local, &c->local_len) == 0)
+            if (getsockname(fd, (struct sockaddr *) &c->local, &c->local_len) == 0) {
+                if (chat_session && chat_port == 0)
+                    chat_port = p->ai_family == AF_INET ?
+                        ((struct sockaddr_in *) &c->local)->sin_port :
+                        ((struct sockaddr_in6 *) &c->local)->sin6_port;
                 break;
+            }
             close(fd);
             c->fd = -1;
         } else {
@@ -266,10 +295,18 @@ static int start_request(struct connection *c, struct request *req) {
         {(uint8_t *) "x-user", 6, (uint8_t *) req->user, strlen(req->user)},
         {(uint8_t *) "content-type", 12, (uint8_t *) req->type, strlen(req->type)},
         {(uint8_t *) "content-length", 14, (uint8_t *) length, strlen(length)},
+        {(uint8_t *) "x-client-id", 11, NULL, 0},
     };
+    const char *client_id = getenv("H3_CLIENT_ID");
+    size_t header_count = 8;
+    if (client_id && *client_id) {
+        headers[8].value = (uint8_t *) client_id;
+        headers[8].value_len = strlen(client_id);
+        header_count++;
+    }
     bool body = req->upload != NULL || req->body_len != 0;
     req->stream = quiche_h3_send_request(c->h3, c->quic, headers,
-                                          sizeof(headers) / sizeof(headers[0]), !body);
+                                          header_count, !body);
     if (req->stream < 0) {
         fprintf(stderr, "could not send HTTP/3 request: %" PRId64 "\n", req->stream);
         return -1;
@@ -450,7 +487,7 @@ static bool valid_id(const char *id, bool *blob) {
 }
 
 static int refresh_chat(const char *host, const char *port, const char *user,
-                        unsigned long *last_id) {
+                        unsigned long *last_id, char *last_online, size_t online_cap) {
     char *events = NULL;
     size_t length = 0;
     FILE *capture = open_memstream(&events, &length);
@@ -476,6 +513,11 @@ static int refresh_chat(const char *host, const char *port, const char *user,
         for (char *line = events; *line;) {
             char *end = strchr(line, '\n');
             if (end) *end = '\0';
+            if (strncmp(line, "online: ", 8) == 0 && strcmp(line, last_online) != 0) {
+                printf("[%s]\n", line);
+                snprintf(last_online, online_cap, "%s", line);
+                shown++;
+            }
             char *after;
             unsigned long id = strtoul(line, &after, 10);
             if (after != line && strncmp(after, " | ", 3) == 0) {
@@ -492,20 +534,46 @@ static int refresh_chat(const char *host, const char *port, const char *user,
 }
 
 static int chat(const char *host, const char *port, const char *user) {
+    uint8_t random_id[16];
+    int random_fd = open("/dev/urandom", O_RDONLY);
+    if (random_fd < 0) return 1;
+    size_t read_total = 0;
+    while (read_total < sizeof(random_id)) {
+        ssize_t n = read(random_fd, random_id + read_total, sizeof(random_id) - read_total);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { close(random_fd); return 1; }
+        read_total += (size_t) n;
+    }
+    close(random_fd);
+    char client_id[33] = {0};
+    for (size_t i = 0; i < sizeof(random_id); i++)
+        snprintf(client_id + i * 2, 3, "%02x", random_id[i]);
+    if (setenv("H3_CLIENT_ID", client_id, 1) != 0) return 1;
+    chat_session = true;
+    struct request entered = {.method="POST", .path="/join", .type="text/plain",
+                              .user=user, .display=stdout};
+    if (perform(host, port, &entered) != 0) return 1;
+
     unsigned long last_id = 0;
+    char last_online[1024] = {0};
     char *line = NULL;
     size_t cap = 0;
+    int result = 0;
     setvbuf(stdin, NULL, _IONBF, 0);
     puts("Chat mode: type a message, /list, /help, or /quit. New events appear every 2 seconds.");
-    if (refresh_chat(host, port, user, &last_id) < 0) return 1;
+    if (refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online)) < 0) {
+        result = 1;
+        goto done;
+    }
     fputs("> ", stdout); fflush(stdout);
     for (;;) {
         struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
         int n = poll(&pfd, 1, 2000);
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { perror("poll input"); free(line); return 1; }
+        if (n < 0) { perror("poll input"); result = 1; break; }
         if (n == 0) {
-            int shown = refresh_chat(host, port, user, &last_id);
+            int shown = refresh_chat(host, port, user, &last_id,
+                                     last_online, sizeof(last_online));
             if (shown < 0) fprintf(stderr, "refresh failed\n");
             if (shown > 0) { fputs("> ", stdout); fflush(stdout); }
             continue;
@@ -517,24 +585,32 @@ static int chat(const char *host, const char *port, const char *user) {
         if (count && line[count-1] == '\r') line[--count] = '\0';
         if (!strcmp(line, "/quit")) break;
         if (!strcmp(line, "/help")) { puts("/list refreshes now; /quit exits; other text sends a message."); }
-        else if (!strcmp(line, "/list")) { refresh_chat(host, port, user, &last_id); }
+        else if (!strcmp(line, "/list")) {
+            refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online));
+        }
         else if (count > 1024) { fprintf(stderr, "message must be at most 1024 bytes\n"); }
         else if (count > 0) {
             struct request req = {.method="POST", .path="/message", .type="text/plain",
                                   .user=user, .body=(uint8_t *) line, .body_len=(size_t) count,
                                   .display=stdout};
             if (perform(host, port, &req) == 0)
-                refresh_chat(host, port, user, &last_id);
+                refresh_chat(host, port, user, &last_id,
+                             last_online, sizeof(last_online));
         }
         fputs("> ", stdout); fflush(stdout);
     }
+done:
     free(line);
-    return 0;
+    struct request left = {.method="POST", .path="/leave", .type="text/plain",
+                           .user=user, .display=stdout};
+    if (perform(host, port, &left) != 0) result = 1;
+    chat_session = false;
+    return result;
 }
 
 int main(int argc, char **argv) {
     if (argc < 5 || !valid_user(argc >= 4 ? argv[3] : "")) {
-        fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | file <path> | get <id> <output> | chat\n", argv[0]);
+        fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | file <path> | get <id> <output> | chat | enter | leave\n", argv[0]);
         return 2;
     }
     struct request req = {.method="GET", .path="/events", .type="text/plain",
@@ -544,6 +620,9 @@ int main(int argc, char **argv) {
     int code = 2;
     if (!strcmp(argv[4], "chat") && argc == 5) return chat(argv[1], argv[2], argv[3]);
     if (!strcmp(argv[4], "list") && argc == 5) {
+    } else if ((!strcmp(argv[4], "enter") || !strcmp(argv[4], "leave")) && argc == 5) {
+        req.method = "POST";
+        req.path = !strcmp(argv[4], "enter") ? "/join" : "/leave";
     } else if (!strcmp(argv[4], "send") && argc == 6) {
         req.method = "POST"; req.path = "/message";
         req.body = (uint8_t *) argv[5]; req.body_len = strlen(argv[5]);

@@ -5,6 +5,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 usage() {
     echo "server: $0 server [<MagicDNS-name> <bind-address>]" >&2
     echo "client: $0 join <invite.txt> <user> <list|send|photo|voice|file|get|chat> [args]" >&2
+    echo "chat: $0 chat <invite.txt> <nickname>" >&2
     exit 2
 }
 
@@ -109,6 +110,10 @@ print(host)
         fi
         H3_CERT_FILE="$root/cert.crt" H3_KEY_FILE="$root/cert.key" H3_DATA_DIR="$root/data" \
             exec "$root/bin/server" "$bind_address" 4433
+        ;;
+    chat)
+        [ "$#" -eq 2 ] || usage
+        exec "$root/h3chat.sh" join "$1" "$2" chat
         ;;
     join)
         # 초대 파일의 호스트 이름과 인증서가 일치하는지 먼저 확인한다.

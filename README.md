@@ -4,7 +4,9 @@ Tailscale 네트워크에서 채팅, 사진·녹음 파일, 최대 16GiB의 일�
 
 ## 바로 시작하기
 
-**구성:** 서버 PC는 WSL2 Ubuntu 22.04 또는 Linux에서 서버를 실행합니다. 상대 PC는 Windows 11 실행 파일이나 WSL 클라이언트로 접속합니다. 두 PC 모두 같은 Tailscale tailnet에 로그인하세요. WSL을 쓰는 PC의 Tailscale은 Windows에만 설치합니다.
+**구성:** 서버 PC는 WSL2 Ubuntu 22.04 또는 Linux에서 서버를 실행합니다. 상대 PC는 Windows 11 실행 파일이나 WSL 클라이언트로 접속합니다. 두 PC 모두 같은 Tailscale tailnet에 로그인하세요. WSL을 쓰는 PC의 Tailscale은 Windows에만 설치합니다. Linux/WSL의 실시간 채팅은 하나의 공용 방이며 동시에 최대 32명이 참여할 수 있습니다.
+
+**기존 버전에서 업데이트한다면:** 기존 서버를 먼저 종료하고 Linux/WSL 배포 파일을 최신 Release로 교체하세요. Windows 실행 파일은 기존 버전 그대로 사용합니다. 새 WSL 압축 파일을 기존 `h3chat-wsl` 폴더와 같은 위치에 풀면 `data/`의 저장 파일과 인증서가 유지됩니다. 새 폴더에 풀 경우에는 기존 `data/`와 `cert.crt`, `cert.key`, `invite.txt`를 함께 옮겨야 기존 파일 ID와 초대 파일을 계속 사용할 수 있습니다.
 
 **1. 서버 PC의 WSL에서 다운로드하고 실행**
 
@@ -35,6 +37,12 @@ cd h3chat-wsl
 자기 PC에서 1번의 다운로드·압축 해제·`cd h3chat-wsl`까지만 실행하고, 서버에서 받은 `invite.txt`를 그 폴더에 넣은 다음:
 
 ```sh
+./h3chat.sh chat invite.txt bob
+```
+
+Linux/WSL에서는 `chat`이 접속 인원·닉네임과 새 메시지, 입장·퇴장을 약 2초마다 보여줍니다. 메시지를 입력하고 Enter를 누르면 전송되고 `/quit`으로 나갑니다. 파일 전송 명령은 다른 터미널에서 실행할 수 있습니다. Windows 클라이언트는 기존처럼 `list`를 다시 실행해 새 메시지를 확인하며 온라인 인원에 포함되지 않습니다.
+
+```sh
 ./h3chat.sh join invite.txt bob send '안녕하세요'
 ./h3chat.sh join invite.txt bob list
 ./h3chat.sh join invite.txt bob photo picture.png
@@ -43,9 +51,9 @@ cd h3chat-wsl
 ./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef received.mp4
 ```
 
-이 저장소의 `native-linux-client` 브랜치를 소스에서 빌드하면 `chat` 명령으로 대화형 모드를 사용할 수 있습니다. 위 Release 압축 파일은 기존 릴리스이므로 새 기능은 포함하지 않습니다.
-
 `file`을 실행하면 32자리 ID가 출력됩니다. 상대는 `list`에서 같은 ID를 확인한 뒤 **예시의 `0123456789abcdef0123456789abcdef`를 실제 ID로 바꿔** `get`을 실행합니다. `photo`·`voice`는 최대 128KiB이므로 큰 사진·음성은 `file`로 보내세요. 일반 파일은 서버의 `data/`에 저장됩니다. 대용량 전송에는 속도 제한이 없으므로 PC·네트워크에 부하가 걸릴 수 있습니다. 처음에는 작은 파일로 연결을 확인하세요.
+
+온라인 인원은 `chat`을 열어 둔 클라이언트만 셉니다. 같은 닉네임으로 두 명이 동시에 입장할 수 없습니다. 정상 종료는 즉시 퇴장으로 표시되고, 연결이 끊기면 약 15초 후 퇴장으로 표시됩니다. 닉네임은 영문·숫자·밑줄 1~20자이며 암호는 없습니다. 임시 클라이언트 ID는 실행할 때 자동 생성됩니다. **`invite.txt`는 서버 인증서를 확인하는 파일이지 입장권이나 사용자 인증 수단이 아닙니다.** 서버 접근 권한은 Tailscale tailnet/ACL로 관리하세요.
 
 ## 다운로드
 
@@ -56,7 +64,7 @@ cd h3chat-wsl
 | [h3chat-windows-x64.zip](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-windows-x64.zip) | `h3chat-win.exe` 클라이언트 | Windows 11 클라이언트 |
 | [h3chat-wsl-ubuntu22.04-x64.tar.gz](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.tar.gz) | 서버·클라이언트, 인증서 도구, Windows UDP 중계 실행 파일 | Ubuntu 22.04 x86-64 또는 WSL2 Ubuntu 22.04 |
 
-Windows PC 두 대를 클라이언트로 쓸 수 있습니다. **서버는 Linux/WSL에서 실행**해야 하므로, 한 PC가 서버를 맡는다면 그 PC에는 WSL2가 필요합니다. Windows 네이티브 서버 `.exe`는 포함되어 있지 않습니다.
+Windows PC 두 대를 클라이언트로 쓸 수 있습니다. **서버는 Linux/WSL에서 실행**해야 하므로, 한 PC가 서버를 맡는다면 그 PC에는 WSL2가 필요합니다. Windows 네이티브 서버 `.exe`는 포함되어 있지 않습니다. 한 파일을 받을 수 있는 사람 수에 별도 제한은 없지만, ID를 알고 서버에 접근할 수 있는 tailnet 사용자라면 누구나 받을 수 있습니다. WSL 중계는 최대 32개의 동시 UDP 연결 매핑을 관리하며, 이는 사용자 수 제한과 다릅니다. 실제 동시 전송량은 PC·디스크·네트워크 성능에 따라 달라집니다.
 
 ## 준비
 
@@ -138,12 +146,11 @@ Tailscale 없이 WSL/Linux 한 PC에서 기능을 확인하려면 두 터미널�
 
 ## 소스 빌드와 과제 제출
 
-소스는 이 저장소의 **Code → Download ZIP** 또는 `git clone`으로 받습니다. Linux/WSL 빌드에는 C 컴파일러, `make`, Git, Rust/Cargo 1.88+, CMake, OpenSSL, `libev-dev`, `uthash-dev`, `pkg-config`, libclang이 필요합니다. 첫 `make`는 고정된 quiche 버전과 Rust 의존성을 내려받아 빌드합니다. Ubuntu 26.04 x86-64에서는 다음처럼 이 브랜치를 빌드할 수 있습니다.
+소스는 이 저장소의 **Code → Download ZIP** 또는 `git clone`으로 받습니다. Linux/WSL 빌드에는 C 컴파일러, `make`, Git, Rust/Cargo 1.88+, CMake, OpenSSL, `libev-dev`, `uthash-dev`, `pkg-config`, libclang이 필요합니다. 첫 `make`는 고정된 quiche 버전과 Rust 의존성을 내려받아 빌드합니다.
 
 ```sh
 git clone https://github.com/nighthawk-761/h3-team-chat.git
 cd h3-team-chat
-git switch native-linux-client
 sudo apt update
 sudo apt install build-essential git cmake openssl libev-dev uthash-dev pkg-config libclang-dev cargo rustc
 make
@@ -152,13 +159,13 @@ make cert
 ./tests/launcher-smoke.sh
 ```
 
-팀 저장소에 이 브랜치가 아직 업로드되지 않았다면 작업 PC의 로컬 브랜치를 사용합니다. 서버는 `./h3chat.sh server`(Tailscale 자동 설정) 또는 로컬 시험용 `./h3chat.sh server localhost localhost`로 시작합니다. 다른 터미널에서 서버가 만든 `invite.txt`로 `./h3chat.sh join invite.txt alice chat`을 실행합니다. `make cert`는 직접 `bin/server`를 테스트할 때만 필요하며, `h3chat.sh server`는 인증서를 자동 생성합니다.
+서버는 `./h3chat.sh server`(Tailscale 자동 설정) 또는 로컬 시험용 `./h3chat.sh server localhost localhost`로 시작합니다. 다른 터미널에서 서버가 만든 `invite.txt`로 `./h3chat.sh chat invite.txt alice`를 실행합니다. `make cert`는 직접 `bin/server`를 테스트할 때만 필요하며, `h3chat.sh server`는 인증서를 자동 생성합니다.
 
-Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 2022 C++ 도구의 **Developer Command Prompt**에서 `build-windows.cmd`를 실행합니다. 결과물은 `bin\h3chat-win.exe`와 `bin\h3chat-relay-win.exe`입니다. 소스에서 WSL 자동 서버를 실행할 때는 Windows 빌드의 `h3chat-relay-win.exe`를 WSL 프로젝트의 `bin/`에도 복사하세요. WSL 배포 파일에는 이미 들어 있습니다. Linux C 서버는 libev와 quiche, 이 브랜치의 Linux 클라이언트는 `poll()`·UDP 소켓·quiche를 사용합니다. Windows 클라이언트는 OS의 WinHTTP를 사용합니다.
+Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 2022 C++ 도구의 **Developer Command Prompt**에서 `build-windows.cmd`를 실행합니다. 결과물은 `bin\h3chat-win.exe`와 `bin\h3chat-relay-win.exe`입니다. 소스에서 WSL 자동 서버를 실행할 때는 Windows 빌드의 `h3chat-relay-win.exe`를 WSL 프로젝트의 `bin/`에도 복사하세요. WSL 배포 파일에는 이미 들어 있습니다. Linux C 서버는 libev와 quiche, Linux 클라이언트는 `poll()`·UDP 소켓·quiche를 사용합니다. Windows 클라이언트는 OS의 WinHTTP를 사용합니다.
 
-### 이 브랜치의 Linux 클라이언트 구현
+### Linux 클라이언트 구현
 
-기존 `src/server.c`, `src/client_win.cpp`, HTTP 경로와 `h3chat.sh`의 초대 파일 형식은 그대로 사용합니다. 기존 Linux 클라이언트의 libev 콜백·전역 요청 상태는 `src/client.c`의 요청별 상태와 `poll()` 이벤트 루프로 교체했습니다. `open_udp()`는 서버 주소를 해석하고 UDP 소켓을 연결해 로컬 주소를 얻습니다. `make_connection()`은 초대 파일 인증서를 신뢰 기준으로 QUIC/TLS를 설정합니다. `flush_packets()`와 `receive_packets()`는 quiche 패킷을 UDP로 주고받고, `perform()`은 QUIC 타이머·핸드셰이크·HTTP/3 이벤트를 진행합니다. `send_body()`는 파일을 16KiB 단위로 읽으며 흐름 제어 때문에 남은 청크를 기억합니다. `process_events()`는 HTTP/3 응답과 `Content-Length`를 확인하고, 다운로드는 새 파일로만 저장하며 실패 시 삭제합니다. `chat()`은 기존 `/message`와 `/events`를 반복 사용합니다. 서버 프로토콜을 확장하지 않았으므로 기존 Windows 클라이언트와 같은 대화 및 파일을 공유합니다.
+기존 Linux 클라이언트의 libev 콜백·전역 요청 상태는 `src/client.c`의 요청별 상태와 `poll()` 이벤트 루프로 교체했습니다. `open_udp()`는 서버 주소를 해석하고 UDP 소켓을 연결해 로컬 주소를 얻습니다. `make_connection()`은 초대 파일 인증서를 신뢰 기준으로 QUIC/TLS를 설정합니다. `flush_packets()`와 `receive_packets()`는 quiche 패킷을 UDP로 주고받고, `perform()`은 QUIC 타이머·핸드셰이크·HTTP/3 이벤트를 진행합니다. `send_body()`는 파일을 16KiB 단위로 읽으며 흐름 제어 때문에 남은 청크를 기억합니다. `process_events()`는 HTTP/3 응답과 `Content-Length`를 확인하고, 다운로드는 새 파일로만 저장하며 실패 시 삭제합니다. `chat()`은 `/join`·`/events`·`/message`·`/leave`를 사용해 접속 상태와 대화를 처리합니다. Windows 클라이언트와 같은 채팅 기록과 파일을 공유합니다.
 
 과제 제출은 소스 코드, Makefile, README를 담은 ZIP으로 하세요. **팀원 이름·학번·실제 담당 작업**을 아래 표와 `src/`의 `Team: TODO` 주석에 채워야 합니다. 현재는 사용자 정보가 없어 자리표시자입니다. 컴파일된 바이너리, `cert.key`, `invite.txt`는 소스 제출물에 포함하지 마세요.
 
@@ -178,10 +185,11 @@ Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 20
 | `POST /photo` | JPEG/PNG 전송 |
 | `POST /voice` | OGG/WAV 전송 |
 | `POST /blob` | 일반 파일 스트리밍 업로드, 최대 16GiB |
-| `GET /events` | 메시지·파일 목록 |
+| `POST /join`, `POST /leave` | 임시 클라이언트 ID로 입장·퇴장 |
+| `GET /events` | 온라인 인원·닉네임과 메시지·파일·입퇴장 목록 |
 | `GET /file/<id>` | 원본 파일 다운로드 |
 | `GET /blob/<32자리-ID>` | 일반 파일 스트리밍 다운로드 |
 
-로컬 Linux와 Windows 네이티브 클라이언트에서 각각 **2GiB+1바이트 파일의 업로드·다운로드와 원본 비교**를 확인했습니다. 자동 테스트에서는 채팅·사진·음성·1MiB 일반 파일 왕복 및 서버 재시작 후 파일 다운로드를 확인했습니다. 잘못된 인증서 거부와 WSL NAT 중계 경로의 Windows·WSL 클라이언트 메시지·파일 왕복은 이전 버전에서 확인했습니다. 실제 다른 PC 사이의 Tailscale 경로와 4GiB 초과 파일은 확인하지 못했습니다.
+이전 클라이언트에서 로컬 Linux와 Windows 네이티브로 각각 **2GiB+1바이트 파일의 업로드·다운로드와 원본 비교**를 확인했습니다. 새 Linux 클라이언트의 자동 테스트에서는 채팅·사진·음성·1MiB 일반 파일 왕복, 서버 재시작 후 파일 다운로드, 닉네임 중복 거부와 입장·퇴장·시간 초과를 확인했습니다. 로컬 WSL 클라이언트 두 명의 대화형 채팅도 작은 메시지로 확인했습니다. 실제 다른 두 PC 사이의 Tailscale 경로, 32명 동시 채팅과 새 Linux 클라이언트의 2GiB 초과 전송은 확인하지 못했습니다.
 
-이 코드는 **사설 tailnet의 수업 시연용**입니다. 사용자 인증이 없어 `x-user`는 표시 이름일 뿐이고, quiche 예제에서 가져온 stateless retry 토큰은 예측 가능합니다. 공개 인터넷에 서버를 노출하지 마세요. C 네트워크 코드는 [Cloudflare quiche 예제](https://github.com/cloudflare/quiche/tree/499e8a28828880b43b9c1b4d4a8f9a85c5a98e39/quiche/examples)를 참고했으며 원본 라이선스 고지가 소스에 남아 있습니다.
+이 코드는 **사설 tailnet의 수업 시연용**입니다. 닉네임과 임시 ID는 인증 수단이 아니어서 다른 tailnet 사용자가 닉네임을 사칭할 수 있습니다. quiche 예제에서 가져온 stateless retry 토큰도 예측 가능합니다. 공개 인터넷에 서버를 노출하지 마세요. C 네트워크 코드는 [Cloudflare quiche 예제](https://github.com/cloudflare/quiche/tree/499e8a28828880b43b9c1b4d4a8f9a85c5a98e39/quiche/examples)를 참고했으며 원본 라이선스 고지가 소스에 남아 있습니다.
