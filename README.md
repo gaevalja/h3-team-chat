@@ -1,6 +1,6 @@
 # H3 Team Chat
 
-Tailscale 네트워크에서 채팅과 사진·녹음 파일을 주고받는 HTTP/3 과제 프로젝트입니다. 서버와 Linux/WSL 클라이언트는 C와 quiche로 UDP 소켓을 직접 사용합니다. Windows 11 클라이언트는 C++과 Windows WinHTTP의 HTTP/3 기능을 사용합니다.
+Tailscale 네트워크에서 채팅, 사진·녹음 파일, 최대 16GiB의 일반 파일을 주고받는 HTTP/3 과제 프로젝트입니다. 서버와 Linux/WSL 클라이언트는 C와 quiche로 UDP 소켓을 직접 사용합니다. Windows 11 클라이언트는 C++과 Windows WinHTTP의 HTTP/3 기능을 사용합니다.
 
 ## 다운로드
 
@@ -24,7 +24,7 @@ Windows PC 두 대를 클라이언트로 쓸 수 있습니다. **서버는 Linux
 
 WSL 서버는 Windows Tailscale의 IPv4 주소를 자동으로 읽고, ZIP에 포함된 작은 Windows UDP 중계 프로그램을 시작합니다. 중계 프로그램은 **Windows Tailscale IP의 UDP 4433에만** 바인딩하고 WSL 서버로 패킷을 전달합니다. 따라서 WSL NAT에서도 `.wslconfig` 수정이나 `mirrored` 전환이 필요하지 않습니다. Windows와 WSL에 Tailscale을 중복 설치하지 마세요. 중계 프로그램이 Windows 방화벽에 차단되면 이 프로그램의 **Tailscale 피어 UDP 4433 수신만** 허용해야 합니다. 방화벽을 자동으로 변경하지는 않습니다.
 
-이 개발 환경의 WSL NAT에서 Windows·WSL 클라이언트 연결과 128KiB 파일 왕복을 확인했습니다. **다른 두 PC 간 Tailscale 연결은 아직 확인하지 못했습니다.**
+이 개발 환경의 WSL NAT에서 Windows·WSL 클라이언트 연결과 파일 왕복을 확인했습니다. **다른 두 PC 간 Tailscale 연결은 아직 확인하지 못했습니다.**
 
 ## 서버 실행
 
@@ -50,10 +50,12 @@ Windows용 ZIP을 압축 해제하고 받은 `invite.txt`를 `h3chat-windows` �
 .\bin\h3chat-win.exe .\invite.txt bob list
 .\bin\h3chat-win.exe .\invite.txt alice photo .\picture.png
 .\bin\h3chat-win.exe .\invite.txt bob voice .\greeting.wav
+.\bin\h3chat-win.exe .\invite.txt alice file .\large-video.mp4
+.\bin\h3chat-win.exe .\invite.txt bob get 0123456789abcdef0123456789abcdef .\received-video.mp4
 .\bin\h3chat-win.exe .\invite.txt alice get 2 .\downloaded.png
 ```
 
-`list`의 `download: /file/2`처럼 표시된 번호를 `get`에 넣습니다. Windows 클라이언트는 HTTP/3만 사용하고, 서버 인증서가 초대 파일과 일치하는지 확인한 뒤 메시지·파일 본문을 보냅니다.
+`file` 명령은 `id 8cb1...`처럼 32자리 ID를 출력합니다. 상대방은 `list`에서 `download: /blob/<ID>`를 확인하고 그 ID를 `get`에 넣습니다. 예시의 32자리 숫자·문자열은 실제 ID로 바꾸세요. 사진·음성의 `download: /file/2`에는 숫자 2를 넣습니다. Windows 클라이언트는 HTTP/3만 사용하고, 서버 인증서가 초대 파일과 일치하는지 확인한 뒤 메시지·파일 본문을 보냅니다.
 
 ## WSL/Linux 클라이언트
 
@@ -65,10 +67,14 @@ cd h3chat-wsl
 ./h3chat.sh join invite.txt bob list
 ./h3chat.sh join invite.txt alice photo picture.png
 ./h3chat.sh join invite.txt bob voice greeting.wav
+./h3chat.sh join invite.txt alice file large-video.mp4
+./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef received-video.mp4
 ./h3chat.sh join invite.txt alice get 2 downloaded.png
 ```
 
-사용자 이름은 영문·숫자·밑줄 1~20자입니다. 텍스트는 최대 1KiB, JPG/PNG 사진과 OGG/WAV 녹음 파일은 최대 128KiB입니다. `get`은 기존 파일을 덮어쓰지 않습니다. 새 메시지는 `list`를 다시 실행해 확인합니다. 서버를 다시 시작하면 최근 100개 항목의 메모리 기록이 사라집니다. 음성은 녹음 파일 전송이며 실시간 통화는 아닙니다.
+사용자 이름은 영문·숫자·밑줄 1~20자입니다. 텍스트는 최대 1KiB, JPG/PNG 사진과 OGG/WAV 녹음 파일은 최대 128KiB입니다. 큰 사진·음성도 일반 파일처럼 `file`로 보낼 수 있습니다. 일반 파일은 **최대 16GiB**이며 업로드와 다운로드 중 전체 파일을 메모리에 올리지 않습니다. `get`은 기존 파일을 덮어쓰지 않고, 전송이 실패하면 불완전한 다운로드 파일을 삭제합니다. 새 메시지는 `list`를 다시 실행해 확인합니다. 음성은 녹음 파일 전송이며 실시간 통화는 아닙니다.
+
+일반 파일은 서버 배포 폴더의 `data/`에 저장됩니다. 서버와 수신 PC에 파일 크기만큼 디스크 여유 공간이 필요합니다. 서버를 다시 시작해도 `data/`의 파일은 남고 ID로 받을 수 있지만, 최근 100개 항목의 메모리 기록은 사라지므로 ID를 별도로 보관하세요. 파일은 자동 삭제되지 않습니다. 이어받기 기능은 없어 전송이 끊기면 다시 시작해야 합니다. 서버 저장 공간은 운영자가 관리해야 합니다.
 
 ## 연결 문제 확인
 
@@ -113,9 +119,11 @@ Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 20
 | `POST /message` | 텍스트 전송 (`x-user` 헤더) |
 | `POST /photo` | JPEG/PNG 전송 |
 | `POST /voice` | OGG/WAV 전송 |
+| `POST /blob` | 일반 파일 스트리밍 업로드, 최대 16GiB |
 | `GET /events` | 메시지·파일 목록 |
 | `GET /file/<id>` | 원본 파일 다운로드 |
+| `GET /blob/<32자리-ID>` | 일반 파일 스트리밍 다운로드 |
 
-로컬 Linux 테스트 두 개, Windows 네이티브 클라이언트의 채팅·사진·음성·128KiB 파일 왕복 및 잘못된 인증서 거부를 확인했습니다. WSL NAT의 Windows UDP 중계 경로에서 Windows·WSL 클라이언트의 메시지 전송과 128KiB 파일 왕복도 확인했습니다. 실제 다른 PC 사이의 Tailscale 경로는 확인하지 못했습니다.
+로컬 Linux와 Windows 네이티브 클라이언트에서 각각 **2GiB+1바이트 파일의 업로드·다운로드와 원본 비교**를 확인했습니다. 자동 테스트에서는 채팅·사진·음성·1MiB 일반 파일 왕복 및 서버 재시작 후 파일 다운로드를 확인했습니다. 잘못된 인증서 거부와 WSL NAT 중계 경로의 Windows·WSL 클라이언트 메시지·파일 왕복은 이전 버전에서 확인했습니다. 실제 다른 PC 사이의 Tailscale 경로와 4GiB 초과 파일은 확인하지 못했습니다.
 
 이 코드는 **사설 tailnet의 수업 시연용**입니다. 사용자 인증이 없어 `x-user`는 표시 이름일 뿐이고, quiche 예제에서 가져온 stateless retry 토큰은 예측 가능합니다. 공개 인터넷에 서버를 노출하지 마세요. C 네트워크 코드는 [Cloudflare quiche 예제](https://github.com/cloudflare/quiche/tree/499e8a28828880b43b9c1b4d4a8f9a85c5a98e39/quiche/examples)를 참고했으며 원본 라이선스 고지가 소스에 남아 있습니다.

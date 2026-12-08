@@ -34,6 +34,8 @@
 
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
 
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -49,6 +51,8 @@
 #define MAX_DATAGRAM_SIZE 1200
 #define MAX_BODY (128 * 1024)
 #define MAX_ITEMS 100
+#define MAX_FILE_BYTES (16ULL * 1024 * 1024 * 1024)
+#define FILE_CHUNK 16384
 
 // Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 // UDP 소켓은 직접 다루고, QUIC/TLS/HTTP/3의 프로토콜 상태는 quiche가 관리한다.
@@ -59,17 +63,30 @@ struct request {
     char path[64];
     char user[32];
     char content_type[32];
+    char content_length[32];
     uint8_t *body;
     size_t body_len;
     bool too_large;
+    bool blob;
+    bool failed;
+    bool disk_error;
+    int file_fd;
+    char file_id[33];
+    char temp_path[PATH_MAX];
+    uint64_t expected_size;
+    uint64_t received_size;
     struct request *next;
 };
 
 struct response {
     int64_t stream_id;
     uint8_t *body;
-    size_t len;
-    size_t offset;
+    uint64_t len;
+    uint64_t offset;
+    int file_fd;
+    uint8_t file_buf[FILE_CHUNK];
+    size_t file_buf_len;
+    size_t file_buf_offset;
     struct response *next;
 };
 
@@ -80,11 +97,13 @@ struct item {
     char content_type[32];
     uint8_t *body;
     size_t body_len;
+    uint64_t file_size;
 };
 
 static struct item items[MAX_ITEMS];
 static size_t item_count = 0;
 static int next_id = 1;
+static char data_dir[PATH_MAX];
 
 #define MAX_TOKEN_LEN \
     sizeof("quiche") - 1 + \
@@ -280,6 +299,8 @@ static int for_each_header(uint8_t *name, size_t name_len,
         dest = req->user; cap = sizeof(req->user);
     } else if (name_len == 12 && memcmp(name, "content-type", 12) == 0) {
         dest = req->content_type; cap = sizeof(req->content_type);
+    } else if (name_len == 14 && memcmp(name, "content-length", 14) == 0) {
+        dest = req->content_length; cap = sizeof(req->content_length);
     }
     if (dest != NULL && value_len < cap) {
         memcpy(dest, value, value_len);
@@ -302,6 +323,8 @@ static void remove_request(struct conn_io *conn_io, int64_t stream_id) {
         if ((*p)->stream_id == stream_id) {
             struct request *old = *p;
             *p = old->next;
+            if (old->file_fd >= 0) close(old->file_fd);
+            if (old->temp_path[0] != '\0') unlink(old->temp_path);
             free(old->body);
             free(old);
             return;
@@ -316,12 +339,34 @@ static void send_pending_responses(struct conn_io *conn_io) {
     while (*p != NULL) {
         struct response *r = *p;
         while (r->offset < r->len) {
-            size_t chunk = r->len - r->offset;
-            if (chunk > 4096) chunk = 4096;
+            const uint8_t *data;
+            size_t chunk;
+            if (r->file_fd >= 0) {
+                if (r->file_buf_offset == r->file_buf_len) {
+                    size_t want = r->len - r->offset > FILE_CHUNK ?
+                                  FILE_CHUNK : (size_t) (r->len - r->offset);
+                    ssize_t read_len = read(r->file_fd, r->file_buf, want);
+                    if (read_len <= 0) {
+                        perror("failed to read stored file");
+                        r->len = r->offset;
+                        break;
+                    }
+                    r->file_buf_len = (size_t) read_len;
+                    r->file_buf_offset = 0;
+                }
+                data = r->file_buf + r->file_buf_offset;
+                chunk = r->file_buf_len - r->file_buf_offset;
+            } else {
+                data = r->body + (size_t) r->offset;
+                chunk = (size_t) (r->len - r->offset);
+                if (chunk > 4096) chunk = 4096;
+            }
             ssize_t n = quiche_h3_send_body(conn_io->http3, conn_io->conn,
-                                            r->stream_id, r->body + r->offset,
-                                            chunk, false);
-            if (n > 0) r->offset += (size_t) n;
+                                            r->stream_id, data, chunk, false);
+            if (n > 0) {
+                r->offset += (size_t) n;
+                if (r->file_fd >= 0) r->file_buf_offset += (size_t) n;
+            }
             if (n <= 0 || (size_t) n < chunk) break;
         }
         if (r->offset == r->len) {
@@ -330,6 +375,7 @@ static void send_pending_responses(struct conn_io *conn_io) {
                                             r->stream_id, NULL, 0, true);
             if (n == 0) {
                 *p = r->next;
+                if (r->file_fd >= 0) close(r->file_fd);
                 free(r->body);
                 free(r);
                 continue;
@@ -354,6 +400,7 @@ static void reply(struct conn_io *conn_io, int64_t stream_id,
     if (body_len != 0) {
         struct response *r = calloc(1, sizeof(*r));
         if (r == NULL) return;
+        r->file_fd = -1;
         r->body = malloc(body_len);
         if (r->body == NULL) { free(r); return; }
         memcpy(r->body, body, body_len);
@@ -363,6 +410,61 @@ static void reply(struct conn_io *conn_io, int64_t stream_id,
         conn_io->responses = r;
         send_pending_responses(conn_io);
     }
+}
+
+static bool valid_file_id(const char *id) {
+    if (strlen(id) != 32) return false;
+    for (size_t i = 0; i < 32; i++) {
+        if (!((id[i] >= '0' && id[i] <= '9') ||
+              (id[i] >= 'a' && id[i] <= 'f'))) return false;
+    }
+    return true;
+}
+
+static bool parse_file_size(const char *text, uint64_t *size) {
+    if (*text == '\0') return false;
+    uint64_t value = 0;
+    for (const char *p = text; *p != '\0'; p++) {
+        if (*p < '0' || *p > '9' || value > (MAX_FILE_BYTES - (*p - '0')) / 10)
+            return false;
+        value = value * 10 + (*p - '0');
+    }
+    *size = value;
+    return true;
+}
+
+static void reply_file(struct conn_io *conn_io, int64_t stream_id,
+                       const char *id) {
+    char file_path[PATH_MAX];
+    if (snprintf(file_path, sizeof(file_path), "%s/%s", data_dir, id) >= (int) sizeof(file_path))
+        return;
+    int fd = open(file_path, O_RDONLY | O_NOFOLLOW);
+    struct stat statbuf;
+    if (fd < 0 || fstat(fd, &statbuf) != 0 || !S_ISREG(statbuf.st_mode)) {
+        if (fd >= 0) close(fd);
+        reply(conn_io, stream_id, "404", "text/plain", (uint8_t *) "not found\n", 10);
+        return;
+    }
+    struct response *r = calloc(1, sizeof(*r));
+    if (r == NULL) { close(fd); return; }
+    char length[32];
+    snprintf(length, sizeof(length), "%" PRIu64, (uint64_t) statbuf.st_size);
+    quiche_h3_header headers[] = {
+        { (uint8_t *) ":status", 7, (uint8_t *) "200", 3 },
+        { (uint8_t *) "content-type", 12, (uint8_t *) "application/octet-stream", 24 },
+        { (uint8_t *) "content-length", 14, (uint8_t *) length, strlen(length) },
+    };
+    if (quiche_h3_send_response(conn_io->http3, conn_io->conn, stream_id,
+                                headers, 3, statbuf.st_size == 0) < 0) {
+        close(fd); free(r); return;
+    }
+    if (statbuf.st_size == 0) { close(fd); free(r); return; }
+    r->stream_id = stream_id;
+    r->file_fd = fd;
+    r->len = (uint64_t) statbuf.st_size;
+    r->next = conn_io->responses;
+    conn_io->responses = r;
+    send_pending_responses(conn_io);
 }
 
 static bool valid_user(const char *user) {
@@ -376,8 +478,84 @@ static bool valid_user(const char *user) {
     return true;
 }
 
+static struct item *new_item(void) {
+    if (item_count == MAX_ITEMS) {
+        free(items[0].body);
+        memmove(items, items + 1, (MAX_ITEMS - 1) * sizeof(items[0]));
+        item_count--;
+    }
+    struct item *it = &items[item_count++];
+    memset(it, 0, sizeof(*it));
+    it->id = next_id++;
+    return it;
+}
+
+static void open_blob_request(struct request *req) {
+    req->blob = true;
+    if (!valid_user(req->user) || !parse_file_size(req->content_length, &req->expected_size)) {
+        req->failed = true;
+        return;
+    }
+    for (int attempt = 0; attempt < 5; attempt++) {
+        uint8_t random_id[16];
+        if (gen_cid(random_id, sizeof(random_id)) == NULL) break;
+        for (size_t i = 0; i < sizeof(random_id); i++)
+            snprintf(req->file_id + i * 2, 3, "%02x", random_id[i]);
+        if (snprintf(req->temp_path, sizeof(req->temp_path), "%s/.%s.part",
+                     data_dir, req->file_id) >= (int) sizeof(req->temp_path)) break;
+        req->file_fd = open(req->temp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (req->file_fd >= 0) return;
+        if (errno != EEXIST) break;
+    }
+    req->temp_path[0] = '\0';
+    req->failed = true;
+    req->disk_error = true;
+}
+
 static void handle_request(struct conn_io *conn_io, struct request *req) {
     // 스트림에서 완성된 요청을 경로별로 처리한다. 기록은 메모리에만 보관한다.
+    if (req->blob) {
+        if (req->failed || req->received_size != req->expected_size) {
+            const char *message = "upload failed\n";
+            reply(conn_io, req->stream_id, req->disk_error ? "507" : "400",
+                  "text/plain", (const uint8_t *) message, strlen(message));
+            return;
+        }
+        char final_path[PATH_MAX];
+        char *id_copy = malloc(33);
+        if (id_copy == NULL ||
+            snprintf(final_path, sizeof(final_path), "%s/%s", data_dir, req->file_id) >=
+                (int) sizeof(final_path)) {
+            free(id_copy);
+            reply(conn_io, req->stream_id, "507", "text/plain", (uint8_t *) "storage error\n", 14);
+            return;
+        }
+        if (close(req->file_fd) != 0) {
+            free(id_copy);
+            req->file_fd = -1;
+            reply(conn_io, req->stream_id, "507", "text/plain", (uint8_t *) "storage error\n", 14);
+            return;
+        }
+        req->file_fd = -1;
+        if (link(req->temp_path, final_path) != 0) {
+            free(id_copy);
+            reply(conn_io, req->stream_id, "507", "text/plain", (uint8_t *) "storage error\n", 14);
+            return;
+        }
+        unlink(req->temp_path);
+        req->temp_path[0] = '\0';
+        memcpy(id_copy, req->file_id, 33);
+        struct item *it = new_item();
+        snprintf(it->kind, sizeof(it->kind), "file");
+        snprintf(it->user, sizeof(it->user), "%s", req->user);
+        it->body = (uint8_t *) id_copy;
+        it->body_len = 32;
+        it->file_size = req->received_size;
+        char response[40];
+        int n = snprintf(response, sizeof(response), "id %s\n", req->file_id);
+        reply(conn_io, req->stream_id, "201", "text/plain", (uint8_t *) response, (size_t) n);
+        return;
+    }
     if (req->too_large) {
         reply(conn_io, req->stream_id, "413", "text/plain", (uint8_t *) "too large\n", 10);
         return;
@@ -396,6 +574,12 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
                     char c = (char) it->body[j];
                     output[used++] = (c == '\n' || c == '\r') ? ' ' : c;
                 }
+            } else if (strcmp(it->kind, "file") == 0) {
+                n = snprintf(output + used, sizeof(output) - used,
+                             "download: /blob/%s (%" PRIu64 " bytes)",
+                             (char *) it->body, it->file_size);
+                if (n < 0 || (size_t) n >= sizeof(output) - used) break;
+                used += (size_t) n;
             } else {
                 n = snprintf(output + used, sizeof(output) - used, "download: /file/%d", it->id);
                 if (n < 0 || (size_t) n >= sizeof(output) - used) break;
@@ -410,6 +594,11 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
     }
     int file_id;
     int consumed = 0;
+    if (strcmp(req->method, "GET") == 0 &&
+        strncmp(req->path, "/blob/", 6) == 0 && valid_file_id(req->path + 6)) {
+        reply_file(conn_io, req->stream_id, req->path + 6);
+        return;
+    }
     if (strcmp(req->method, "GET") == 0 &&
         sscanf(req->path, "/file/%d%n", &file_id, &consumed) == 1 &&
         file_id > 0 && req->path[consumed] == '\0') {
@@ -437,14 +626,8 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         reply(conn_io, req->stream_id, "400", "text/plain", (uint8_t *) "bad request\n", 12);
         return;
     }
-    if (item_count == MAX_ITEMS) {
-        // 최근 100개만 유지해 서버 메모리 사용량을 제한한다.
-        free(items[0].body);
-        memmove(items, items + 1, (MAX_ITEMS - 1) * sizeof(items[0]));
-        item_count--;
-    }
-    struct item *it = &items[item_count++];
-    it->id = next_id++;
+    // 최근 100개만 유지해 서버 메모리 사용량을 제한한다.
+    struct item *it = new_item();
     snprintf(it->kind, sizeof(it->kind), "%s", text ? "text" : (photo ? "photo" : "voice"));
     snprintf(it->user, sizeof(it->user), "%s", req->user);
     snprintf(it->content_type, sizeof(it->content_type), "%s", req->content_type);
@@ -628,10 +811,13 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                         if (find_request(conn_io, s) != NULL) break;
                         struct request *req = calloc(1, sizeof(*req));
                         if (req == NULL) break;
+                        req->file_fd = -1;
                         req->stream_id = s;
                         req->next = conn_io->requests;
                         conn_io->requests = req;
                         quiche_h3_event_for_each_header(ev, for_each_header, req);
+                        if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/blob") == 0)
+                            open_blob_request(req);
                         break;
                     }
 
@@ -643,6 +829,27 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                         ssize_t n;
                         while ((n = quiche_h3_recv_body(conn_io->http3, conn_io->conn,
                                                          s, chunk, sizeof(chunk))) > 0) {
+                            if (req->blob) {
+                                if (req->failed) continue;
+                                if ((uint64_t) n > req->expected_size - req->received_size) {
+                                    req->failed = true;
+                                    continue;
+                                }
+                                size_t written = 0;
+                                while (written < (size_t) n) {
+                                    ssize_t count = write(req->file_fd, chunk + written,
+                                                          (size_t) n - written);
+                                    if (count < 0 && errno == EINTR) continue;
+                                    if (count <= 0) {
+                                        req->failed = true;
+                                        req->disk_error = true;
+                                        break;
+                                    }
+                                    written += (size_t) count;
+                                }
+                                req->received_size += written;
+                                continue;
+                            }
                             if (req->too_large) continue;
                             if (req->body_len + (size_t) n > MAX_BODY) {
                                 req->too_large = true;
@@ -716,6 +923,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
             while (conn_io->responses != NULL) {
                 struct response *r = conn_io->responses;
                 conn_io->responses = r->next;
+                if (r->file_fd >= 0) close(r->file_fd);
                 free(r->body);
                 free(r);
             }
@@ -754,6 +962,7 @@ static void timeout_cb(EV_P_ ev_timer *w, int revents) {
         while (conn_io->responses != NULL) {
             struct response *r = conn_io->responses;
             conn_io->responses = r->next;
+            if (r->file_fd >= 0) close(r->file_fd);
             free(r->body);
             free(r);
         }
@@ -772,6 +981,18 @@ int main(int argc, char *argv[]) {
     }
     const char *host = argv[1];
     const char *port = argv[2];
+    const char *dir = getenv("H3_DATA_DIR");
+    if (dir == NULL) dir = "./data";
+    if (snprintf(data_dir, sizeof(data_dir), "%s", dir) >= (int) sizeof(data_dir) ||
+        (mkdir(data_dir, 0700) != 0 && errno != EEXIST)) {
+        perror("cannot create file storage directory");
+        return 1;
+    }
+    struct stat dir_stat;
+    if (stat(data_dir, &dir_stat) != 0 || !S_ISDIR(dir_stat.st_mode)) {
+        fprintf(stderr, "file storage path is not a directory\n");
+        return 1;
+    }
 
     const struct addrinfo hints = {
         .ai_family = PF_UNSPEC,

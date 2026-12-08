@@ -46,8 +46,10 @@
 
 #define LOCAL_CONN_ID_LEN 16
 
-#define MAX_DATAGRAM_SIZE 1350
+#define MAX_DATAGRAM_SIZE 1200
 #define MAX_BODY (128 * 1024)
+#define MAX_FILE_BYTES (16ULL * 1024 * 1024 * 1024)
+#define FILE_CHUNK 16384
 
 // Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 // Linux/WSL 클라이언트: UDP 데이터그램을 직접 주고받고 HTTP/3는 quiche로 처리한다.
@@ -61,8 +63,17 @@ static size_t request_len = 0;
 static size_t request_offset = 0;
 static int64_t request_stream = -1;
 static bool owns_request_body = false;
+static FILE *upload_file = NULL;
+static uint64_t upload_size = 0;
+static uint64_t upload_sent = 0;
+static uint8_t upload_chunk[FILE_CHUNK];
+static size_t upload_chunk_len = 0;
+static size_t upload_chunk_offset = 0;
+static bool upload_fin_sent = false;
+static bool upload_failed = false;
 static FILE *output_file = NULL;
 static const char *output_path = NULL;
+static bool output_created = false;
 static int response_status = 0;
 static long long expected_length = -1;
 static size_t received_length = 0;
@@ -139,6 +150,39 @@ static int for_each_header(uint8_t *name, size_t name_len,
 
 static void send_pending_body(struct conn_io *conn_io) {
     // 흐름 제어로 일부만 써질 수 있어 남은 요청 본문을 다음 기회에 이어 보낸다.
+    if (upload_file != NULL) {
+        if (request_stream < 0 || upload_fin_sent || upload_failed) return;
+        for (;;) {
+            if (upload_chunk_offset == upload_chunk_len) {
+                if (upload_sent == upload_size) {
+                    ssize_t n = quiche_h3_send_body(conn_io->http3, conn_io->conn,
+                                                    request_stream, NULL, 0, true);
+                    if (n == 0) upload_fin_sent = true;
+                    else if (n != QUICHE_H3_ERR_DONE) upload_failed = true;
+                    return;
+                }
+                size_t want = upload_size - upload_sent > FILE_CHUNK ?
+                              FILE_CHUNK : (size_t) (upload_size - upload_sent);
+                upload_chunk_len = fread(upload_chunk, 1, want, upload_file);
+                upload_chunk_offset = 0;
+                if (upload_chunk_len != want) {
+                    fprintf(stderr, "input file changed or could not be read\n");
+                    upload_failed = true;
+                    return;
+                }
+            }
+            ssize_t n = quiche_h3_send_body(conn_io->http3, conn_io->conn,
+                                            request_stream, upload_chunk + upload_chunk_offset,
+                                            upload_chunk_len - upload_chunk_offset, false);
+            if (n > 0) {
+                upload_chunk_offset += (size_t) n;
+                upload_sent += (size_t) n;
+                continue;
+            }
+            if (n != QUICHE_H3_ERR_DONE) upload_failed = true;
+            return;
+        }
+    }
     if (request_stream < 0 || request_offset == request_len) return;
     ssize_t n = quiche_h3_send_body(conn_io->http3, conn_io->conn,
                                     request_stream, request_body + request_offset,
@@ -223,6 +267,8 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
 
         quiche_h3_config_free(config);
 
+        char upload_length[32];
+        snprintf(upload_length, sizeof(upload_length), "%" PRIu64, upload_size);
         quiche_h3_header headers[] = {
             {
                 .name = (const uint8_t *) ":method",
@@ -267,13 +313,22 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
               .value = (uint8_t *) user, .value_len = strlen(user) },
             { .name = (uint8_t *) "content-type", .name_len = 12,
               .value = (uint8_t *) content_type, .value_len = strlen(content_type) },
+            { .name = (uint8_t *) "content-length", .name_len = 14,
+              .value = (uint8_t *) upload_length, .value_len = strlen(upload_length) },
         };
 
         int64_t stream_id = quiche_h3_send_request(conn_io->http3,
                                                    conn_io->conn,
-                                                   headers, 7, request_len == 0);
+                                                   headers, upload_file != NULL ? 8 : 7,
+                                                   request_len == 0 && upload_file == NULL);
+        if (stream_id < 0) {
+            fprintf(stderr, "failed to open HTTP/3 request: %" PRId64 "\n", stream_id);
+            ev_break(EV_A_ EVBREAK_ONE);
+            return;
+        }
         request_stream = stream_id;
         send_pending_body(conn_io);
+        if (upload_failed) { ev_break(EV_A_ EVBREAK_ONE); return; }
 
         req_sent = true;
     }
@@ -300,6 +355,12 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                     }
 
                     if (output_path != NULL && response_status == 200 && output_file == NULL) {
+                        if (expected_length < 0) {
+                            fprintf(stderr, "missing Content-Length\n");
+                            response_status = 0;
+                            ev_break(EV_A_ EVBREAK_ONE);
+                            return;
+                        }
                         int fd = open(output_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
                         if (fd < 0 || (output_file = fdopen(fd, "wb")) == NULL) {
                             perror("open output");
@@ -308,6 +369,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                             ev_break(EV_A_ EVBREAK_ONE);
                             return;
                         }
+                        output_created = true;
                     }
 
                     break;
@@ -327,6 +389,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                         FILE *dest = output_file != NULL ? output_file : stdout;
                         if (fwrite(buf, 1, (size_t) len, dest) != (size_t) len) {
                             perror("failed to write response");
+                            response_status = 0;
                             ev_break(EV_A_ EVBREAK_ONE);
                             return;
                         }
@@ -367,6 +430,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
     }
 
     send_pending_body(conn_io);
+    if (upload_failed) { ev_break(EV_A_ EVBREAK_ONE); return; }
     flush_egress(loop, conn_io);
 }
 
@@ -376,6 +440,7 @@ static void timeout_cb(EV_P_ ev_timer *w, int revents) {
     quiche_conn_on_timeout(conn_io->conn);
 
     send_pending_body(conn_io);
+    if (upload_failed) { ev_break(EV_A_ EVBREAK_ONE); return; }
     flush_egress(loop, conn_io);
 
     if (quiche_conn_is_closed(conn_io->conn)) {
@@ -396,7 +461,7 @@ static void timeout_cb(EV_P_ ev_timer *w, int revents) {
 int main(int argc, char *argv[]) {
     // CLI 명령을 HTTP 메서드·경로·본문으로 변환한다.
     if (argc < 5) {
-        fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | get <id> <output>\n", argv[0]);
+        fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | file <path> | get <id> <output>\n", argv[0]);
         return 2;
     }
     user = argv[3];
@@ -405,6 +470,20 @@ int main(int argc, char *argv[]) {
         path = "/message";
         request_body = (uint8_t *) argv[5];
         request_len = strlen(argv[5]);
+    } else if (strcmp(argv[4], "file") == 0 && argc == 6) {
+        method = "POST";
+        path = "/blob";
+        content_type = "application/octet-stream";
+        upload_file = fopen(argv[5], "rb");
+        struct stat file_stat;
+        if (upload_file == NULL || fstat(fileno(upload_file), &file_stat) != 0 ||
+            !S_ISREG(file_stat.st_mode) || file_stat.st_size < 0 ||
+            (uint64_t) file_stat.st_size > MAX_FILE_BYTES) {
+            fprintf(stderr, "file must be regular and at most 16 GiB\n");
+            if (upload_file != NULL) fclose(upload_file);
+            return 2;
+        }
+        upload_size = (uint64_t) file_stat.st_size;
     } else if ((strcmp(argv[4], "photo") == 0 || strcmp(argv[4], "voice") == 0) && argc == 6) {
         bool photo = strcmp(argv[4], "photo") == 0;
         method = "POST";
@@ -431,7 +510,16 @@ int main(int argc, char *argv[]) {
         }
     } else if (strcmp(argv[4], "get") == 0 && argc == 7) {
         static char file_path[64];
-        snprintf(file_path, sizeof(file_path), "/file/%s", argv[5]);
+        size_t id_len = strlen(argv[5]);
+        bool blob = id_len == 32;
+        bool numeric = id_len > 0 && id_len < 32;
+        for (size_t i = 0; i < id_len; i++) {
+            char c = argv[5][i];
+            if (!((c >= '0' && c <= '9') || (blob && c >= 'a' && c <= 'f'))) blob = false;
+            if (!(c >= '0' && c <= '9')) numeric = false;
+        }
+        if (!blob && !numeric) { fprintf(stderr, "invalid file ID\n"); return 2; }
+        snprintf(file_path, sizeof(file_path), blob ? "/blob/%s" : "/file/%s", argv[5]);
         path = file_path;
         output_path = argv[6];
     } else if (!(strcmp(argv[4], "list") == 0 && argc == 5)) {
@@ -564,7 +652,10 @@ int main(int argc, char *argv[]) {
 
     quiche_config_free(config);
 
-    if (output_file != NULL) fclose(output_file);
+    if (output_file != NULL && fclose(output_file) != 0) response_status = 0;
+    if (output_created && !(response_status >= 200 && response_status < 300))
+        unlink(output_path);
+    if (upload_file != NULL) fclose(upload_file);
     if (owns_request_body) free(request_body);
 
     return response_status >= 200 && response_status < 300 ? 0 : 1;

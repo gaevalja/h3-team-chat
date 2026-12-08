@@ -1,16 +1,19 @@
 // Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 // Windows 클라이언트: WinHTTP에서 HTTP/3만 허용하고 초대 파일로 서버 인증서를 고정한다.
 
+#define NOMINMAX
 #include <windows.h>
 #include <winhttp.h>
 #include <wincrypt.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -66,23 +69,10 @@ static bool read_media(const wchar_t* path, std::vector<BYTE>& body) {
     return static_cast<bool>(file.read(reinterpret_cast<char*>(body.data()), length));
 }
 
-static bool save_new_file(const wchar_t* path, const std::vector<BYTE>& body) {
-    // CREATE_NEW로 기존 다운로드 파일의 덮어쓰기를 막는다.
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    bool ok = WriteFile(file, body.data(), static_cast<DWORD>(body.size()),
-                        &written, nullptr) && written == body.size();
-    CloseHandle(file);
-    if (!ok) DeleteFileW(path);
-    return ok;
-}
-
 int wmain(int argc, wchar_t** argv) {
     if (argc < 4) {
         std::cerr << "usage: h3chat-win.exe <invite.txt> <user> "
-                     "list | send <text> | photo <jpg/png> | voice <ogg/wav> | get <id> <output>\n";
+                     "list | send <text> | photo <jpg/png> | voice <ogg/wav> | file <path> | get <id> <output>\n";
         return 2;
     }
     SetConsoleOutputCP(CP_UTF8);
@@ -102,10 +92,12 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
 
-    // list/send/photo/voice/get 명령을 서버의 HTTP 경로에 대응시킨다.
+    // 명령을 서버의 HTTP 경로에 대응시킨다.
     std::wstring method = L"GET", path = L"/events";
     std::wstring type = L"text/plain";
     std::vector<BYTE> body;
+    std::ifstream upload_file;
+    std::uint64_t upload_size = 0;
     const wchar_t* output = nullptr;
     std::wstring command = argv[3];
     if (command == L"list" && argc == 4) {
@@ -118,6 +110,23 @@ int wmain(int argc, wchar_t** argv) {
             std::cerr << "Message must be 1-1024 bytes.\n";
             return 2;
         }
+    } else if (command == L"file" && argc == 5) {
+        method = L"POST";
+        path = L"/blob";
+        type = L"application/octet-stream";
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(argv[4], ec)) {
+            std::cerr << "Input must be a regular file.\n";
+            return 2;
+        }
+        upload_file.open(std::filesystem::path(argv[4]), std::ios::binary | std::ios::ate);
+        if (!upload_file || upload_file.tellg() < 0 ||
+            static_cast<std::uint64_t>(upload_file.tellg()) > 16ULL * 1024 * 1024 * 1024) {
+            std::cerr << "Cannot read file, or file exceeds 16 GiB.\n";
+            return 2;
+        }
+        upload_size = static_cast<std::uint64_t>(upload_file.tellg());
+        upload_file.seekg(0);
     } else if ((command == L"photo" || command == L"voice") && argc == 5) {
         method = L"POST";
         path = command == L"photo" ? L"/photo" : L"/voice";
@@ -133,10 +142,14 @@ int wmain(int argc, wchar_t** argv) {
         }
     } else if (command == L"get" && argc == 6) {
         std::wstring id = argv[4];
-        if (id.empty() || !std::all_of(id.begin(), id.end(), [](wchar_t c) {
+        bool numeric = !id.empty() && id.size() < 32 && std::all_of(id.begin(), id.end(), [](wchar_t c) {
             return c >= L'0' && c <= L'9';
-        })) { std::cerr << "Invalid file ID.\n"; return 2; }
-        path = L"/file/" + id;
+        });
+        bool blob = id.size() == 32 && std::all_of(id.begin(), id.end(), [](wchar_t c) {
+            return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f');
+        });
+        if (!numeric && !blob) { std::cerr << "Invalid file ID.\n"; return 2; }
+        path = (blob ? L"/blob/" : L"/file/") + id;
         output = argv[5];
     } else {
         std::cerr << "Invalid command.\n";
@@ -166,8 +179,13 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring headers = L"x-user: ";
     headers.append(user.begin(), user.end());
     headers += L"\r\ncontent-type: " + type;
+    if (upload_file.is_open())
+        headers += L"\r\ncontent-length: " + std::to_wstring(upload_size);
+    DWORD total_length = upload_file.is_open() && upload_size > std::numeric_limits<DWORD>::max() ?
+                         WINHTTP_IGNORE_REQUEST_TOTAL_LENGTH :
+                         static_cast<DWORD>(upload_file.is_open() ? upload_size : body.size());
     if (!WinHttpSendRequest(request.h, headers.c_str(), static_cast<DWORD>(headers.size()),
-                            WINHTTP_NO_REQUEST_DATA, 0, static_cast<DWORD>(body.size()), 0)) {
+                            WINHTTP_NO_REQUEST_DATA, 0, total_length, 0)) {
         std::cerr << "HTTP/3 connection error: " << GetLastError() << '\n';
         return 1;
     }
@@ -195,6 +213,28 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
     }
+    if (upload_file.is_open()) {
+        // 64 KiB씩 읽어 보내므로 파일 크기에 관계없이 메모리 사용량이 일정하다.
+        BYTE chunk[64 * 1024];
+        std::uint64_t remaining = upload_size;
+        while (remaining > 0) {
+            DWORD amount = static_cast<DWORD>(std::min<std::uint64_t>(remaining, sizeof(chunk)));
+            if (!upload_file.read(reinterpret_cast<char*>(chunk), amount)) {
+                std::cerr << "Input file changed or could not be read.\n";
+                return 1;
+            }
+            DWORD sent = 0;
+            while (sent < amount) {
+                DWORD written = 0;
+                if (!WinHttpWriteData(request.h, chunk + sent, amount - sent, &written) || written == 0) {
+                    std::cerr << "HTTP/3 upload error: " << GetLastError() << '\n';
+                    return 1;
+                }
+                sent += written;
+            }
+            remaining -= amount;
+        }
+    }
     if (!WinHttpReceiveResponse(request.h, nullptr)) {
         std::cerr << "HTTP/3 response error: " << GetLastError() << '\n';
         return 1;
@@ -211,35 +251,58 @@ int wmain(int argc, wchar_t** argv) {
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              WINHTTP_HEADER_NAME_BY_INDEX, &status, &length,
                              WINHTTP_NO_HEADER_INDEX)) return 1;
-    DWORD expected_length = 0;
-    length = sizeof(expected_length);
-    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-                             WINHTTP_HEADER_NAME_BY_INDEX, &expected_length, &length,
-                             WINHTTP_NO_HEADER_INDEX) || expected_length > 128 * 1024) return 1;
-    std::vector<BYTE> response;
-    // Content-Length만큼만 읽어 중간에 끊긴 다운로드를 성공으로 처리하지 않는다.
-    while (response.size() < expected_length) {
-        BYTE chunk[4096];
-        DWORD received = 0;
-        if (!WinHttpReadData(request.h, chunk,
-                             static_cast<DWORD>(std::min<size_t>(sizeof(chunk), expected_length - response.size())),
-                             &received) || received == 0) {
-            std::cerr << "Incomplete HTTP/3 response.\n";
-            return 1;
-        }
-        response.insert(response.end(), chunk, chunk + received);
-    }
-    if (status < 200 || status >= 300) {
-        std::cerr.write(reinterpret_cast<const char*>(response.data()), response.size());
+    wchar_t content_length[32];
+    length = sizeof(content_length);
+    if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CONTENT_LENGTH,
+                             WINHTTP_HEADER_NAME_BY_INDEX, content_length, &length,
+                             WINHTTP_NO_HEADER_INDEX)) return 1;
+    wchar_t* end = nullptr;
+    unsigned long long parsed = wcstoull(content_length, &end, 10);
+    if (end == content_length || *end != L'\0' ||
+        (output && parsed > 16ULL * 1024 * 1024 * 1024) ||
+        (!output && parsed > 128 * 1024)) {
+        std::cerr << "Invalid response length.\n";
         return 1;
     }
-    if (output) {
-        if (!save_new_file(output, response)) {
+    std::uint64_t remaining = parsed;
+    HANDLE output_file = INVALID_HANDLE_VALUE;
+    if (output && status >= 200 && status < 300) {
+        // CREATE_NEW로 기존 파일을 보존하고, 실패 시 생성한 파일만 삭제한다.
+        output_file = CreateFileW(output, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (output_file == INVALID_HANDLE_VALUE) {
             std::cerr << "Cannot create output file (existing files are preserved).\n";
             return 1;
         }
-    } else {
-        std::cout.write(reinterpret_cast<const char*>(response.data()), response.size());
     }
-    return 0;
+    bool complete = true;
+    while (remaining > 0) {
+        BYTE chunk[64 * 1024];
+        DWORD received = 0;
+        if (!WinHttpReadData(request.h, chunk,
+                             static_cast<DWORD>(std::min<std::uint64_t>(sizeof(chunk), remaining)),
+                             &received) || received == 0) {
+            std::cerr << "Incomplete HTTP/3 response.\n";
+            complete = false;
+            break;
+        }
+        if (output_file != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            if (!WriteFile(output_file, chunk, received, &written, nullptr) || written != received) {
+                std::cerr << "Cannot write output file.\n";
+                complete = false;
+                break;
+            }
+        } else if (status >= 200 && status < 300) {
+            std::cout.write(reinterpret_cast<const char*>(chunk), received);
+        } else {
+            std::cerr.write(reinterpret_cast<const char*>(chunk), received);
+        }
+        remaining -= received;
+    }
+    if (output_file != INVALID_HANDLE_VALUE) {
+        if (!CloseHandle(output_file)) complete = false;
+        if (!complete) DeleteFileW(output);
+    }
+    return complete && status >= 200 && status < 300 ? 0 : 1;
 }
