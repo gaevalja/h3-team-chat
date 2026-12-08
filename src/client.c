@@ -562,8 +562,9 @@ static int chat(const char *self, const char *host, const char *port, const char
     size_t cap = 0;
     int result = 0;
     pid_t transfer_pid = 0;
+    const char *transfer_action = NULL;
     setvbuf(stdin, NULL, _IONBF, 0);
-    puts("Chat mode: type a message, /file <path>, /list, /help, or /quit. New events appear every 2 seconds.");
+    puts("Chat mode: type a message, /file <path>, /get <id> <output>, /list, /help, or /quit. New events appear every 2 seconds.");
     if (refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online)) < 0) {
         result = 1;
         goto done;
@@ -574,7 +575,8 @@ static int chat(const char *self, const char *host, const char *port, const char
             int status;
             pid_t done = waitpid(transfer_pid, &status, WNOHANG);
             if (done > 0) {
-                printf("\n[file upload %s]\n", WIFEXITED(status) && WEXITSTATUS(status) == 0 ? "complete" : "failed");
+                printf("\n[file %s %s]\n", transfer_action,
+                       WIFEXITED(status) && WEXITSTATUS(status) == 0 ? "complete" : "failed");
                 transfer_pid = 0;
                 fputs("> ", stdout); fflush(stdout);
             } else if (done < 0 && errno != EINTR) {
@@ -599,26 +601,44 @@ static int chat(const char *self, const char *host, const char *port, const char
         if (count && line[count-1] == '\n') line[--count] = '\0';
         if (count && line[count-1] == '\r') line[--count] = '\0';
         if (!strcmp(line, "/quit")) break;
-        if (!strcmp(line, "/help")) { puts("/file <path> uploads a file; /list refreshes now; /quit exits; other text sends a message."); }
+        if (!strcmp(line, "/help")) { puts("/file <path> uploads; /get <id> <output> downloads; /list refreshes; /quit exits; other text sends a message."); }
         else if (!strcmp(line, "/list")) {
             refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online));
         }
-        else if (strncmp(line, "/file ", 6) == 0) {
-            if (!line[6]) fprintf(stderr, "usage: /file <path>\n");
-            else if (transfer_pid > 0) fprintf(stderr, "file upload already in progress\n");
+        else if (strncmp(line, "/file ", 6) == 0 || strncmp(line, "/get ", 5) == 0) {
+            bool download = line[1] == 'g';
+            char *id_or_path = line + (download ? 5 : 6);
+            char *output = download ? strchr(id_or_path, ' ') : NULL;
+            if (output) {
+                *output++ = '\0';
+                while (*output == ' ') output++;
+            }
+            bool blob;
+            if (!*id_or_path || (download && (!output || !*output || !valid_id(id_or_path, &blob))))
+                fprintf(stderr, "usage: /%s %s\n", download ? "get" : "file",
+                        download ? "<id> <output>" : "<path>");
+            else if (transfer_pid > 0) fprintf(stderr, "file transfer already in progress\n");
             else {
                 // 큰 파일 전송 중에도 부모 채팅 루프가 접속 상태를 갱신한다.
                 transfer_pid = fork();
                 if (transfer_pid == 0) {
-                    execl(self, self, host, port, user, "file", line + 6, (char *) NULL);
-                    perror("start file upload");
+                    if (download)
+                        execl(self, self, host, port, user, "get", id_or_path, output, (char *) NULL);
+                    else
+                        execl(self, self, host, port, user, "file", id_or_path, (char *) NULL);
+                    perror("start file transfer");
                     _exit(127);
                 }
-                if (transfer_pid < 0) { perror("fork file upload"); transfer_pid = 0; }
-                else puts("[file upload started]");
+                if (transfer_pid < 0) { perror("fork file transfer"); transfer_pid = 0; }
+                else {
+                    transfer_action = download ? "download" : "upload";
+                    printf("[file %s started]\n", transfer_action);
+                }
             }
         }
-        else if (!strcmp(line, "/file")) { fprintf(stderr, "usage: /file <path>\n"); }
+        else if (!strcmp(line, "/file") || !strcmp(line, "/get")) {
+            fprintf(stderr, "usage: /file <path> or /get <id> <output>\n");
+        }
         else if (count > 1024) { fprintf(stderr, "message must be at most 1024 bytes\n"); }
         else if (count > 0) {
             struct request req = {.method="POST", .path="/message", .type="text/plain",

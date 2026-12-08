@@ -26,8 +26,10 @@ printf 'sent from the chat window\n' > "$tmp/file with spaces.txt"
 file_id=$(sed -n 's/.*id \([0-9a-f]\{32\}\)$/\1/p' "$tmp/chat-file.txt")
 test "${#file_id}" -eq 32
 grep -q '\[file upload complete\]' "$tmp/chat-file.txt"
-"$tmp/h3chat.sh" join "$tmp/invite.txt" bob get "$file_id" "$tmp/received.txt" > /dev/null
-cmp "$tmp/file with spaces.txt" "$tmp/received.txt"
+{ printf '/get %s %s\n' "$file_id" "$tmp/received with spaces.txt"; sleep 3; printf '/quit\n'; } |
+    "$tmp/h3chat.sh" chat "$tmp/invite.txt" bob > "$tmp/chat-get.txt"
+grep -q '\[file download complete\]' "$tmp/chat-get.txt"
+cmp "$tmp/file with spaces.txt" "$tmp/received with spaces.txt"
 
 { printf 'wrong-host\n'; sed '1d' "$tmp/invite.txt"; } > "$tmp/wrong-invite.txt"
 if "$tmp/h3chat.sh" join "$tmp/wrong-invite.txt" bob list > /dev/null 2>&1; then
