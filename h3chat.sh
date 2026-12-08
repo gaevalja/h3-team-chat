@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 
+# 어느 위치에서 실행해도 배포 폴더의 인증서·바이너리·data/를 찾는다.
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 usage() {
     echo "server: $0 server [<MagicDNS-name> <bind-address>]" >&2
@@ -25,6 +26,8 @@ shift
 
 case "$mode" in
     server)
+        # 인자를 생략하면 Tailscale 상태에서 서버 주소를 자동 선택한다.
+        # 두 인자를 주는 경로는 localhost 등 로컬 시험에 사용한다.
         relay=0
         if [ "$#" -eq 0 ]; then
             # 자동 실행에서는 Tailscale 상태에서 MagicDNS 이름과 주소를 읽는다.
@@ -43,6 +46,7 @@ case "$mode" in
                 }
                 bind_address=$(ip -4 -o addr show dev eth0 | awk 'NR == 1 { split($4, a, "/"); print a[1] }')
                 tail_ip=$("$tail_cli" ip -4 | tr -d '\r\n')
+                # WSL은 자신의 eth0에 서버를 열고 Windows Tailscale IP로 온 패킷은 중계한다.
                 relay=1
             else
                 command -v tailscale >/dev/null 2>&1 || {
@@ -79,6 +83,7 @@ print(host)
             exit 1
         fi
         if [ -e "$root/cert.crt" ] || [ -e "$root/cert.key" ]; then
+            # 기존 인증서를 재사용해야 팀원에게 보낸 invite.txt도 계속 유효하다.
             [ -f "$root/cert.crt" ] && [ -f "$root/cert.key" ] || {
                 echo 'Incomplete server certificate/key pair.' >&2; exit 1;
             }
@@ -93,6 +98,7 @@ print(host)
                 -subj "/CN=$host" -addext "subjectAltName=DNS:$host" >/dev/null 2>&1
         fi
         { printf '%s\n' "$host"; cat "$root/cert.crt"; } > "$root/invite.txt"
+        # invite에는 접속 호스트와 공개 인증서만 들어간다. 개인키는 서버에만 둔다.
         echo "Share $root/invite.txt with the clients; keep cert.key private."
         if [ "$relay" -eq 1 ]; then
             # WSL NAT는 외부 UDP를 직접 받지 못하므로 Windows 중계를 함께 실행한다.
@@ -112,6 +118,7 @@ print(host)
             exec "$root/bin/server" "$bind_address" 4433
         ;;
     chat)
+        # 채팅도 같은 초대 파일 검증 경로를 거치도록 join 모드로 연결한다.
         [ "$#" -eq 2 ] || usage
         exec "$root/h3chat.sh" join "$1" "$2" chat
         ;;
@@ -125,6 +132,7 @@ print(host)
         host=$(head -n 1 "$invite")
         case "$host" in ''|*[!A-Za-z0-9.-]*) echo 'Invalid hostname in invite.' >&2; exit 1;; esac
         cert=$(mktemp)
+        # quiche가 읽을 임시 PEM 파일을 만들고 클라이언트 종료 시 삭제한다.
         trap 'rm -f "$cert"' EXIT HUP INT TERM
         sed '1d' "$invite" > "$cert"
         openssl_cmd x509 -in "$cert" -noout -checkhost "$host" >/dev/null 2>&1 || {

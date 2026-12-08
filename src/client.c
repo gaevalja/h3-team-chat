@@ -24,8 +24,8 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-// Linux client implementation for H3 Team Chat.
-// Protocol paths and headers are shared with the original server and Windows client.
+// Linux/WSL 클라이언트: UDP 소켓은 직접 다루고 QUIC/TLS/HTTP/3 처리는 quiche에 맡긴다.
+// 요청 하나마다 새 QUIC 연결을 만들며, chat 모드는 2초마다 /events를 다시 읽는다.
 // Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
 #include <errno.h>
 #include <fcntl.h>
@@ -53,6 +53,8 @@
 #define MAX_MEDIA (128 * 1024)
 #define MAX_FILE_BYTES (16ULL * 1024 * 1024 * 1024)
 
+// HTTP 요청 하나의 송신·수신 상태다. 파일은 chunk 버퍼만 사용하므로 크기와 무관하게
+// 파일 전체를 메모리에 올리지 않는다. output_created는 실패 시 부분 파일 정리에 쓴다.
 struct request {
     const char *method;
     const char *path;
@@ -87,6 +89,7 @@ struct request {
     double last_progress;
 };
 
+// UDP 주소와 quiche 객체를 한 요청 동안 묶어 관리한다.
 struct connection {
     int fd;
     const char *host;
@@ -109,6 +112,7 @@ static double now_seconds(void) {
 }
 
 static void show_progress(struct request *req, bool upload, bool final) {
+    // 매 패킷마다 출력하지 않고 0.2초 간격으로 갱신해 터미널 출력량을 제한한다.
     if (!req->progress) return;
     double now = now_seconds();
     if (!final && now - req->last_progress < 0.2) return;
@@ -126,6 +130,8 @@ static void show_progress(struct request *req, bool upload, bool final) {
 }
 
 static int open_udp(struct connection *c, const char *port) {
+    // MagicDNS 이름을 UDP 주소로 바꾸고 소켓을 서버 주소에 connect()한다.
+    // UDP connect는 TCP 연결이 아니라 기본 송신 대상과 수신 가능한 상대를 고정한다.
     struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM,
                              .ai_protocol = IPPROTO_UDP};
     struct addrinfo *list = NULL;
@@ -158,7 +164,7 @@ static int open_udp(struct connection *c, const char *port) {
                 continue;
             }
         }
-        // connect() chooses a real local address and rejects packets from other peers.
+        // connect 후 getsockname으로 실제 로컬 주소를 얻어 QUIC의 경로 정보에 넣는다.
         if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
             c->fd = fd;
             memcpy(&c->peer, p->ai_addr, p->ai_addrlen);
@@ -183,6 +189,8 @@ static int open_udp(struct connection *c, const char *port) {
 }
 
 static int make_connection(struct connection *c, const char *port) {
+    // 초대 파일의 공개 인증서를 신뢰 기준으로 로드하고 서버 인증서를 검증한다.
+    // 임의의 자체 서명 인증서를 받아들이지 않기 때문에 초대 파일을 잘못 바꾸면 실패한다.
     if (open_udp(c, port) != 0) return -1;
     c->config = quiche_config_new(QUICHE_PROTOCOL_VERSION);
     if (!c->config) return -1;
@@ -208,6 +216,7 @@ static int make_connection(struct connection *c, const char *port) {
     quiche_config_set_disable_active_migration(c->config, true);
     if (getenv("SSLKEYLOGFILE")) quiche_config_log_keys(c->config);
 
+    // QUIC 연결 ID는 서버가 여러 클라이언트의 UDP 패킷을 구분할 때 사용한다.
     uint8_t cid[CID_LEN];
     int random_fd = open("/dev/urandom", O_RDONLY);
     if (random_fd < 0 || read(random_fd, cid, sizeof(cid)) != sizeof(cid)) {
@@ -224,6 +233,7 @@ static int make_connection(struct connection *c, const char *port) {
 }
 
 static int flush_packets(struct connection *c) {
+    // quiche가 암호화·패킷화한 바이트를 꺼내 실제 UDP send()로 전송한다.
     uint8_t packet[UDP_SIZE];
     quiche_send_info info;
     for (;;) {
@@ -237,6 +247,7 @@ static int flush_packets(struct connection *c) {
 }
 
 static int receive_packets(struct connection *c) {
+    // 소켓에 쌓인 UDP 데이터그램을 읽어 quiche의 ACK·복호화·손실 상태에 반영한다.
     uint8_t packet[65535];
     for (;;) {
         ssize_t n = recv(c->fd, packet, sizeof(packet), MSG_DONTWAIT);
@@ -250,13 +261,15 @@ static int receive_packets(struct connection *c) {
         ssize_t accepted = quiche_conn_recv(c->quic, packet, (size_t) n, &info);
         if (accepted < 0) {
             fprintf(stderr, "QUIC packet rejected: %zd\n", accepted);
-            // A malformed datagram must not abort an otherwise valid connection.
+            // 손상된 데이터그램 하나 때문에 정상 QUIC 연결 전체를 끊지 않는다.
         }
     }
 }
 
 static int response_header(uint8_t *name, size_t name_len, uint8_t *value,
                            size_t value_len, void *arg) {
+    // 서버 응답에서 상태 코드와 Content-Length를 추출한다.
+    // 이름을 자동 지정할 때만 x-file-name을 복호화하며 안전하지 않은 이름은 버린다.
     struct request *req = arg;
     if (name_len == 7 && memcmp(name, ":status", 7) == 0 && value_len == 3 &&
         value[0] >= '0' && value[0] <= '9' &&
@@ -281,6 +294,8 @@ static int response_header(uint8_t *name, size_t name_len, uint8_t *value,
 }
 
 static int start_request(struct connection *c, struct request *req) {
+    // QUIC 핸드셰이크 후 h3 ALPN을 확인하고 HTTP/3 스트림을 연다.
+    // 파일 이름은 헤더에 16진수로 넣어 한글 이름과 공백을 손실 없이 전달한다.
     const uint8_t *alpn;
     size_t alpn_len;
     quiche_conn_application_proto(c->quic, &alpn, &alpn_len);
@@ -335,6 +350,8 @@ static int start_request(struct connection *c, struct request *req) {
 }
 
 static int send_body(struct connection *c, struct request *req) {
+    // 일반 파일은 16KiB씩 읽고, quiche가 일부만 받으면 chunk_sent부터 다시 보낸다.
+    // QUIC 흐름 제어로 지금 보낼 수 없으면 다음 이벤트 루프에서 재시도한다.
     if (!c->h3 || req->fin_sent) return 0;
     for (;;) {
         const uint8_t *data;
@@ -357,6 +374,7 @@ static int send_body(struct connection *c, struct request *req) {
             available = req->body_len - req->body_sent;
         }
         if (available == 0) {
+            // 마지막 바이트를 보낸 뒤 FIN을 보내 이 요청 본문의 끝을 알린다.
             ssize_t n = quiche_h3_send_body(c->h3, c->quic, req->stream, NULL, 0, true);
             if (n == 0) { req->fin_sent = true; return 0; }
             if (n == QUICHE_H3_ERR_DONE) return 0;
@@ -379,6 +397,8 @@ static int send_body(struct connection *c, struct request *req) {
 }
 
 static int process_events(struct connection *c, struct request *req) {
+    // HEADERS에서 저장 경로를 확정하고 DATA를 파일 또는 화면에 쓴다.
+    // FINISHED에서는 수신 바이트 수와 Content-Length가 같은지 확인한다.
     quiche_h3_event *event;
     int64_t stream;
     while ((stream = quiche_h3_conn_poll(c->h3, c->quic, &event)) >= 0) {
@@ -390,6 +410,7 @@ static int process_events(struct connection *c, struct request *req) {
             if (req->auto_name && req->suggested_name[0])
                 req->output_path = req->suggested_name;
             if (!req->failed && req->output_path && req->status == 200) {
+                // O_EXCL로 기존 파일을 덮어쓰지 않는다. 서버가 보낸 이름도 검증을 통과해야 한다.
                 int fd = open(req->output_path, O_CREAT | O_EXCL | O_WRONLY, 0600);
                 if (fd < 0) { perror("open output"); req->failed = true; }
                 else {
@@ -429,6 +450,7 @@ static int process_events(struct connection *c, struct request *req) {
 }
 
 static void print_stats(struct connection *c, struct request *req) {
+    // 전송 완료 시 QUIC 손실·RTT·혼잡 윈도우를 보여 네트워크 상태를 설명할 수 있게 한다.
     if (!c->quic || (!req->progress && !getenv("H3_STATS"))) return;
     quiche_stats stats;
     quiche_path_stats path;
@@ -440,6 +462,8 @@ static void print_stats(struct connection *c, struct request *req) {
 }
 
 static int perform(const char *host, const char *port, struct request *req) {
+    // 하나의 요청을 끝낼 때까지 QUIC 타이머, UDP 수신, HTTP/3 이벤트를 순서대로 처리한다.
+    // poll()의 대기 시간은 quiche 타임아웃에 맞춰 재전송 기회를 놓치지 않게 한다.
     struct connection c = {.fd = -1, .host = host};
     req->stream = -1;
     req->started = now_seconds();
@@ -473,6 +497,7 @@ static int perform(const char *host, const char *port, struct request *req) {
         }
     }
 done:
+    // 실패했을 때 부분 다운로드 파일만 지운다. 이미 있던 파일은 O_EXCL 덕분에 건드리지 않는다.
     if (req->output && fclose(req->output) != 0) result = 1;
     req->output = NULL;
     if (req->output_created) {
@@ -509,6 +534,8 @@ static bool valid_id(const char *id, bool *blob) {
 
 static int refresh_chat(const char *host, const char *port, const char *user,
                         unsigned long *last_id, char *last_online, size_t online_cap) {
+    // /events 전체를 받아 새 이벤트 ID와 바뀐 온라인 목록만 출력한다.
+    // 서버는 최근 기록만 보관하므로 클라이언트가 중복 표시를 직접 막는다.
     char *events = NULL;
     size_t length = 0;
     FILE *capture = open_memstream(&events, &length);
@@ -529,7 +556,7 @@ static int refresh_chat(const char *host, const char *port, const char *user,
             if (!line) break;
             line++;
         }
-        // Server keeps event IDs in memory; after restart the sequence starts over.
+        // 서버 재시작으로 이벤트 ID가 1부터 다시 시작하면 클라이언트 기준도 초기화한다.
         if (maximum < *last_id) *last_id = 0;
         for (char *line = events; *line;) {
             char *end = strchr(line, '\n');
@@ -555,6 +582,8 @@ static int refresh_chat(const char *host, const char *port, const char *user,
 }
 
 static int chat(const char *self, const char *host, const char *port, const char *user) {
+    // 실행할 때마다 임시 ID를 생성해 닉네임과 함께 /join한다. ID는 인증 수단이 아니다.
+    // /events 조회가 접속 유지 신호이므로 채팅 루프는 약 2초마다 계속 조회한다.
     uint8_t random_id[16];
     int random_fd = open("/dev/urandom", O_RDONLY);
     if (random_fd < 0) return 1;
@@ -590,6 +619,7 @@ static int chat(const char *self, const char *host, const char *port, const char
     }
     fputs("> ", stdout); fflush(stdout);
     for (;;) {
+        // 파일 전송 자식 프로세스의 종료를 비차단으로 확인해 채팅 입력을 계속 받는다.
         if (transfer_pid > 0) {
             int status;
             pid_t done = waitpid(transfer_pid, &status, WNOHANG);
@@ -608,6 +638,7 @@ static int chat(const char *self, const char *host, const char *port, const char
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { perror("poll input"); result = 1; break; }
         if (n == 0) {
+            // 입력이 없어도 /events를 호출해야 서버의 15초 접속 만료를 피할 수 있다.
             int shown = refresh_chat(host, port, user, &last_id,
                                      last_online, sizeof(last_online));
             if (shown < 0) fprintf(stderr, "refresh failed\n");
@@ -625,6 +656,7 @@ static int chat(const char *self, const char *host, const char *port, const char
             refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online));
         }
         else if (strncmp(line, "/file ", 6) == 0 || strncmp(line, "/get ", 5) == 0) {
+            // /get의 저장 이름은 생략할 수 있다. 생략하면 응답 헤더의 원래 이름을 쓴다.
             bool download = line[1] == 'g';
             char *id_or_path = line + (download ? 5 : 6);
             char *output = download ? strchr(id_or_path, ' ') : NULL;
@@ -672,6 +704,7 @@ static int chat(const char *self, const char *host, const char *port, const char
         fputs("> ", stdout); fflush(stdout);
     }
 done:
+    // 채팅 종료 중 진행 중인 전송은 멈춘 뒤 /leave를 보내 즉시 퇴장 표시한다.
     if (transfer_pid > 0) {
         kill(transfer_pid, SIGTERM);
         while (waitpid(transfer_pid, NULL, 0) < 0 && errno == EINTR) {}
@@ -685,6 +718,8 @@ done:
 }
 
 int main(int argc, char **argv) {
+    // 셸 명령을 HTTP 메서드·경로·본문으로 변환하는 진입점이다.
+    // chat만 계속 실행되고 나머지는 요청 한 번을 처리한 뒤 종료한다.
     if (argc < 5 || !valid_user(argc >= 4 ? argv[3] : "")) {
         fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | file <path> | get <id> [output] | chat | enter | leave\n", argv[0]);
         return 2;
@@ -707,6 +742,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "message must be 1-1024 bytes\n"); return 2;
         }
     } else if (!strcmp(argv[4], "file") && argc == 6) {
+        // basename만 서버에 보낸다. 로컬 전체 경로는 다른 사용자에게 노출하지 않는다.
         req.method = "POST"; req.path = "/blob"; req.type = "application/octet-stream";
         req.upload = fopen(argv[5], "rb");
         struct stat st;
@@ -747,6 +783,8 @@ int main(int argc, char **argv) {
         }
         req.body = media;
     } else if (!strcmp(argv[4], "get") && (argc == 6 || argc == 7)) {
+        // 저장 이름을 지정하지 않으면 우선 ID.bin으로 준비하고, 서버가 안전한 원래
+        // 이름을 보내면 HEADERS 처리 시 그 이름으로 바꾼다.
         bool blob;
         if (!valid_id(argv[5], &blob)) { fprintf(stderr, "invalid file ID\n"); return 2; }
         snprintf(path, sizeof(path), blob ? "/blob/%s" : "/file/%s", argv[5]);

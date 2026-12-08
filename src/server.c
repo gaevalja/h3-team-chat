@@ -60,8 +60,11 @@
 #define PRESENCE_SECONDS 15
 
 // Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
-// UDP 소켓은 직접 다루고, QUIC/TLS/HTTP/3의 프로토콜 상태는 quiche가 관리한다.
+// UDP 소켓은 직접 다루고 QUIC/TLS/HTTP/3의 프로토콜 상태는 quiche가 관리한다.
+// 서버는 하나의 공용 방을 제공한다. 채팅 기록은 메모리, 일반 파일은 data/에 저장한다.
 
+// HTTP/3 스트림마다 request 하나를 둔다. 일반 파일은 임시 파일에 바로 쓰고,
+// 짧은 메시지·사진·음성만 body에 모은다.
 struct request {
     int64_t stream_id;
     char method[8];
@@ -85,6 +88,8 @@ struct request {
     struct request *next;
 };
 
+// 응답 본문도 스트림별로 위치를 기억한다. QUIC 흐름 제어로 전송이 막히면
+// 다음 UDP/타이머 이벤트에서 이 위치부터 다시 보낸다.
 struct response {
     int64_t stream_id;
     uint8_t *body;
@@ -97,6 +102,7 @@ struct response {
     struct response *next;
 };
 
+// 최근 이벤트 100개는 메모리에만 있다. 파일 데이터와 이름 정보는 별도 디스크 파일이다.
 struct item {
     int id;
     char kind[8];
@@ -113,6 +119,8 @@ static size_t item_count = 0;
 static int next_id = 1;
 static char data_dir[PATH_MAX];
 
+// 접속자는 임시 클라이언트 ID로 추적하며 마지막 /events 조회 시각을 갱신한다.
+// 닉네임과 ID는 로그인·사용자 인증 수단이 아니다.
 struct participant {
     char id[33];
     char user[32];
@@ -134,6 +142,7 @@ struct connections {
     struct conn_io *h;
 };
 
+// QUIC 연결 하나에 HTTP/3 상태, 요청·응답 목록, 재전송 타이머를 묶는다.
 struct conn_io {
     ev_timer timer;
 
@@ -162,7 +171,8 @@ static struct connections *conns = NULL;
 static void timeout_cb(EV_P_ ev_timer *w, int revents);
 
 static void flush_egress(struct ev_loop *loop, struct conn_io *conn_io) {
-    // quiche가 만든 QUIC 패킷을 UDP로 보내고 다음 재전송 타이머를 예약한다.
+    // quiche가 암호화·패킷화한 바이트를 꺼내 실제 UDP sendto()로 보낸다.
+    // 모두 보낸 후에는 quiche가 알려준 시점에 타이머를 맞춰 손실 재전송을 처리한다.
     static uint8_t out[MAX_DATAGRAM_SIZE];
 
     quiche_send_info send_info;
@@ -199,7 +209,8 @@ static void mint_token(const uint8_t *dcid, size_t dcid_len,
                        struct sockaddr_storage *addr, socklen_t addr_len,
                        uint8_t *token, size_t *token_len) {
     // shortcut: 이 Retry 토큰은 위조 가능하다; 공개 서비스에서는 서명 토큰으로 교체한다.
-    // 클라이언트 주소와 최초 연결 ID를 토큰에 넣어 Retry 응답 뒤 같은 주소인지 확인한다.
+    // 클라이언트 주소와 최초 연결 ID를 넣어 Retry 응답 뒤 같은 주소인지 확인한다.
+    // 이 검사는 QUIC 주소 검증일 뿐 채팅 사용자 인증을 제공하지 않는다.
     memcpy(token, "quiche", sizeof("quiche") - 1);
     memcpy(token + sizeof("quiche") - 1, addr, addr_len);
     memcpy(token + sizeof("quiche") - 1 + addr_len, dcid, dcid_len);
@@ -210,6 +221,7 @@ static void mint_token(const uint8_t *dcid, size_t dcid_len,
 static bool validate_token(const uint8_t *token, size_t token_len,
                            struct sockaddr_storage *addr, socklen_t addr_len,
                            uint8_t *odcid, size_t *odcid_len) {
+    // Retry를 거쳐 돌아온 패킷인지 검사하고 원래 목적지 연결 ID를 복원한다.
     if ((token_len < sizeof("quiche") - 1) ||
          memcmp(token, "quiche", sizeof("quiche") - 1)) {
         return false;
@@ -236,6 +248,7 @@ static bool validate_token(const uint8_t *token, size_t token_len,
 }
 
 static uint8_t *gen_cid(uint8_t *cid, size_t cid_len) {
+    // 연결 ID와 파일 ID에 쓰는 임의 바이트를 운영체제 난수원에서 읽는다.
     int rng = open("/dev/urandom", O_RDONLY);
     if (rng < 0) {
         perror("failed to open /dev/urandom");
@@ -259,6 +272,8 @@ static struct conn_io *create_conn(uint8_t *scid, size_t scid_len,
                                    struct sockaddr_storage *peer_addr,
                                    socklen_t peer_addr_len)
 {
+    // 주소 검증을 통과한 클라이언트만 quiche_accept()로 연결 상태를 만든다.
+    // CID 해시 테이블은 이후 UDP 패킷을 해당 연결로 빠르게 돌려준다.
     struct conn_io *conn_io = calloc(1, sizeof(*conn_io));
     if (conn_io == NULL) {
         fprintf(stderr, "failed to allocate connection IO\n");
@@ -303,6 +318,8 @@ static struct conn_io *create_conn(uint8_t *scid, size_t scid_len,
 static int for_each_header(uint8_t *name, size_t name_len,
                            uint8_t *value, size_t value_len,
                            void *argp) {
+    // 필요한 HTTP 헤더만 고정 크기 버퍼에 복사한다. 지나치게 긴 값은 실패로 표시해
+    // 요청 경로나 파일 이름이 잘린 채 처리되지 않도록 한다.
     struct request *req = argp;
     char *dest = NULL;
     size_t cap = 0;
@@ -337,6 +354,7 @@ static struct request *find_request(struct conn_io *conn_io, int64_t stream_id) 
 }
 
 static void remove_request(struct conn_io *conn_io, int64_t stream_id) {
+    // 요청 종료·취소·연결 끊김 때 임시 업로드 파일을 지워 미완성 파일을 남기지 않는다.
     struct request **p = &conn_io->requests;
     while (*p != NULL) {
         if ((*p)->stream_id == stream_id) {
@@ -353,7 +371,8 @@ static void remove_request(struct conn_io *conn_io, int64_t stream_id) {
 }
 
 static void send_pending_responses(struct conn_io *conn_io) {
-    // 흐름 제어 때문에 본문을 한 번에 못 보낼 수 있으므로 전송 위치를 보관한다.
+    // 파일을 16KiB씩 읽는다. quiche가 일부 바이트만 받으면 버퍼와 offset을 유지해
+    // 같은 바이트를 중복 전송하거나 건너뛰지 않는다.
     struct response **p = &conn_io->responses;
     while (*p != NULL) {
         struct response *r = *p;
@@ -407,6 +426,8 @@ static void send_pending_responses(struct conn_io *conn_io) {
 static void reply(struct conn_io *conn_io, int64_t stream_id,
                   const char *status, const char *content_type,
                   const uint8_t *body, size_t body_len) {
+    // 짧은 응답은 Content-Length를 붙이고 전송 큐에 본문을 복사한다.
+    // 호출자가 스택 문자열을 넘겨도 비동기 송신이 끝날 때까지 내용이 유지된다.
     char length[24];
     snprintf(length, sizeof(length), "%zu", body_len);
     quiche_h3_header headers[] = {
@@ -441,6 +462,7 @@ static bool valid_file_id(const char *id) {
 }
 
 static bool parse_file_size(const char *text, uint64_t *size) {
+    // Content-Length를 정수 오버플로 없이 읽고 한 파일의 16GiB 상한을 확인한다.
     if (*text == '\0') return false;
     uint64_t value = 0;
     for (const char *p = text; *p != '\0'; p++) {
@@ -454,6 +476,8 @@ static bool parse_file_size(const char *text, uint64_t *size) {
 
 static void reply_file(struct conn_io *conn_io, int64_t stream_id,
                        const char *id) {
+    // /blob/<ID>는 data/<ID>를 직접 읽는다. 이름이 있는 파일만 <ID>.name에서
+    // 인코딩된 이름을 읽어 응답 헤더에 추가한다. 옛 파일은 이름 없이 계속 받을 수 있다.
     char file_path[PATH_MAX];
     if (snprintf(file_path, sizeof(file_path), "%s/%s", data_dir, id) >= (int) sizeof(file_path))
         return;
@@ -524,6 +548,7 @@ static bool valid_user(const char *user) {
 }
 
 static struct item *new_item(void) {
+    // 이벤트가 100개를 넘으면 가장 오래된 기록을 버린다. 디스크 파일은 삭제하지 않는다.
     if (item_count == MAX_ITEMS) {
         free(items[0].body);
         memmove(items, items + 1, (MAX_ITEMS - 1) * sizeof(items[0]));
@@ -549,6 +574,8 @@ static void presence_event(const char *user, const char *kind) {
 }
 
 static void expire_participants(void) {
+    // 접속 상태는 영구 연결이 아니라 마지막 /events 요청 시각으로 판단한다.
+    // 15초 넘게 조회하지 않으면 left 이벤트를 만들고 닉네임을 다시 쓸 수 있게 한다.
     time_t now = time(NULL);
     for (size_t i = 0; i < MAX_PARTICIPANTS; i++) {
         struct participant *p = &participants[i];
@@ -567,6 +594,8 @@ static size_t online_count(void) {
 }
 
 static void open_blob_request(struct request *req) {
+    // /blob 헤더를 받자마자 크기·이름을 검사하고 data/.<ID>.part를 만든다.
+    // 본문은 메모리에 쌓지 않고 이 파일로 흘려 보낸다.
     req->blob = true;
     if (req->failed || !valid_user(req->user) ||
         !parse_file_size(req->content_length, &req->expected_size)) {
@@ -598,10 +627,12 @@ static void open_blob_request(struct request *req) {
 }
 
 static void handle_request(struct conn_io *conn_io, struct request *req) {
-    // 스트림에서 완성된 요청을 경로별로 처리한다. 기록은 메모리에만 보관한다.
+    // HTTP/3 스트림의 FINISHED 이벤트 뒤 요청 본문 길이를 확인하고 경로별로 처리한다.
+    // 온라인 목록과 최근 이벤트는 메모리, 완성된 일반 파일은 data/에 보관한다.
     expire_participants();
     if (strcmp(req->method, "POST") == 0 &&
         (strcmp(req->path, "/join") == 0 || strcmp(req->path, "/leave") == 0)) {
+        // 같은 닉네임의 중복 입장을 막고 /leave에는 해당 ID·닉네임을 요구한다.
         if (!valid_user(req->user) || !valid_file_id(req->client_id)) {
             reply(conn_io, req->stream_id, "400", "text/plain", (uint8_t *) "invalid identity\n", 17);
             return;
@@ -647,6 +678,7 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         return;
     }
     if (req->blob) {
+        // 받은 바이트가 Content-Length와 정확히 같을 때만 임시 파일을 확정한다.
         if (req->failed || req->received_size != req->expected_size) {
             const char *message = "upload failed\n";
             reply(conn_io, req->stream_id, req->disk_error ? "507" : "400",
@@ -671,6 +703,8 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         }
         req->file_fd = -1;
         if (req->file_name_hex[0]) {
+            // 파일 이름은 ID.name에 별도로 기록해 서버 재시작 뒤에도 보존한다.
+            // 메타데이터 쓰기가 실패하면 업로드 성공으로 보고하지 않는다.
             if (snprintf(name_path, sizeof(name_path), "%s/%s.name", data_dir,
                          req->file_id) >= (int) sizeof(name_path)) {
                 free(id_copy);
@@ -703,6 +737,7 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
             return;
         }
         unlink(req->temp_path);
+        // 디스크 파일은 남기고, 목록에 표시할 ID·크기·이름만 최근 이벤트에 추가한다.
         req->temp_path[0] = '\0';
         memcpy(id_copy, req->file_id, 33);
         struct item *it = new_item();
@@ -724,6 +759,8 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         return;
     }
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/events") == 0) {
+        // 채팅 클라이언트가 보낸 ID가 등록된 닉네임과 일치하면 접속 시각을 갱신한다.
+        // 응답 첫 줄은 온라인 목록이고 이후 줄은 최근 채팅·파일·입퇴장 이벤트다.
         struct participant *self = find_participant(req->client_id);
         if (self != NULL && strcmp(self->user, req->user) == 0)
             self->last_seen = time(NULL);
@@ -773,12 +810,14 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
     int consumed = 0;
     if (strcmp(req->method, "GET") == 0 &&
         strncmp(req->path, "/blob/", 6) == 0 && valid_file_id(req->path + 6)) {
+        // 일반 파일은 서버를 재시작해도 ID로 받을 수 있다.
         reply_file(conn_io, req->stream_id, req->path + 6);
         return;
     }
     if (strcmp(req->method, "GET") == 0 &&
         sscanf(req->path, "/file/%d%n", &file_id, &consumed) == 1 &&
         file_id > 0 && req->path[consumed] == '\0') {
+        // 작은 사진·음성은 메모리 이벤트에 있으므로 서버 재시작 후에는 사라진다.
         for (size_t i = 0; i < item_count; i++) {
             if (items[i].id == file_id &&
                 (strcmp(items[i].kind, "photo") == 0 || strcmp(items[i].kind, "voice") == 0)) {
@@ -804,7 +843,7 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         reply(conn_io, req->stream_id, "400", "text/plain", (uint8_t *) "bad request\n", 12);
         return;
     }
-    // 최근 100개만 유지해 서버 메모리 사용량을 제한한다.
+    // 텍스트·작은 미디어는 최근 100개 기록 안에 본문을 보관한다.
     struct item *it = new_item();
     snprintf(it->kind, sizeof(it->kind), "%s", text ? "text" : (photo ? "photo" : "voice"));
     snprintf(it->user, sizeof(it->user), "%s", req->user);
@@ -818,6 +857,8 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
 }
 
 static void recv_cb(EV_P_ ev_io *w, int revents) {
+    // libev가 UDP 읽기 가능 상태를 알리면 모든 데이터그램을 처리한다.
+    // 새 연결이면 QUIC 버전·Retry를 확인하고, 기존 연결이면 CID로 상태를 찾는다.
     (void) w;
     (void) revents;
     struct conn_io *tmp, *conn_io = NULL;
@@ -986,6 +1027,8 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
 
                 switch (quiche_h3_event_type(ev)) {
                     case QUICHE_H3_EVENT_HEADERS: {
+                        // HTTP/3 스트림 하나가 요청 하나다. 큰 파일이면 헤더 시점에
+                        // 임시 파일을 열어 DATA 이벤트가 즉시 디스크로 이어지게 한다.
                         if (find_request(conn_io, s) != NULL) break;
                         struct request *req = calloc(1, sizeof(*req));
                         if (req == NULL) break;
@@ -1000,7 +1043,8 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                     }
 
                     case QUICHE_H3_EVENT_DATA: {
-                        // 스트림별 요청 본문을 모으되 최대 128 KiB까지만 받는다.
+                        // /blob는 매 DATA 조각을 디스크에 쓴다. 다른 요청만 128KiB
+                        // 상한 안에서 메모리에 모아 대용량 파일이 RAM을 채우지 않게 한다.
                         struct request *req = find_request(conn_io, s);
                         if (req == NULL) break;
                         uint8_t chunk[4096];
@@ -1052,7 +1096,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                     }
 
                     case QUICHE_H3_EVENT_FINISHED: {
-                        // 본문 수신이 끝나야 요청을 실행하고 스트림 상태를 해제한다.
+                        // 요청 본문이 끝나야 파일 크기 확인·메시지 등록·HTTP 응답을 한다.
                         struct request *req = find_request(conn_io, s);
                         if (req != NULL) {
                             handle_request(conn_io, req);
@@ -1062,6 +1106,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                     }
 
                     case QUICHE_H3_EVENT_RESET:
+                        // 상대가 취소한 스트림의 .part 파일도 remove_request가 정리한다.
                         remove_request(conn_io, s);
                         break;
 
@@ -1080,6 +1125,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
     }
 
     HASH_ITER(hh, conns->h, conn_io, tmp) {
+        // 처리 중 생긴 ACK·응답 패킷을 보내고 닫힌 연결의 요청·응답 버퍼를 해제한다.
         flush_egress(loop, conn_io);
 
         if (quiche_conn_is_closed(conn_io->conn)) {
@@ -1153,6 +1199,7 @@ static void timeout_cb(EV_P_ ev_timer *w, int revents) {
 }
 
 int main(int argc, char *argv[]) {
+    // 바인딩 주소/UDP 포트와 data/ 저장소를 준비한 뒤 libev 읽기 루프를 시작한다.
     if (argc != 3) {
         fprintf(stderr, "usage: %s <bind-address> <udp-port>\n", argv[0]);
         return 2;
@@ -1202,6 +1249,8 @@ int main(int argc, char *argv[]) {
     }
 
     config = quiche_config_new(QUICHE_PROTOCOL_VERSION);
+    // TLS 인증서와 h3 ALPN, QUIC의 유휴 시간·흐름 제어·혼잡 제어를 설정한다.
+    // 서버 인증서는 클라이언트가 초대 파일의 인증서와 대조한다.
     if (config == NULL) {
         fprintf(stderr, "failed to create config\n");
         return -1;
@@ -1252,6 +1301,7 @@ int main(int argc, char *argv[]) {
     struct ev_loop *loop = ev_default_loop(0);
 
     ev_io_init(&watcher, recv_cb, sock, EV_READ);
+    // 이후 UDP 수신은 recv_cb, QUIC 타임아웃은 timeout_cb가 처리한다.
     ev_io_start(loop, &watcher);
     watcher.data = &c;
 
