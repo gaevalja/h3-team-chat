@@ -9,6 +9,7 @@ usage() {
 }
 
 openssl_cmd() {
+    # 배포판에 포함된 OpenSSL을 우선 사용해 별도 패키지 설치를 피한다.
     if [ -x "$root/bin/openssl" ]; then
         OPENSSL_CONF=/dev/null LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             "$root/bin/openssl" "$@"
@@ -25,10 +26,12 @@ case "$mode" in
     server)
         relay=0
         if [ "$#" -eq 0 ]; then
+            # 자동 실행에서는 Tailscale 상태에서 MagicDNS 이름과 주소를 읽는다.
             command -v python3 >/dev/null 2>&1 || {
                 echo 'Python 3 is required to read Tailscale status.' >&2; exit 1;
             }
             if command -v wslinfo >/dev/null 2>&1; then
+                # WSL의 Tailscale 중복 설치 없이 Windows Tailscale을 사용한다.
                 tail_cli='/mnt/c/Program Files/Tailscale/tailscale.exe'
                 [ -x "$tail_cli" ] || tail_cli=$(command -v tailscale.exe || true)
                 [ -x "$tail_cli" ] || {
@@ -83,6 +86,7 @@ print(host)
             }
         else
             umask 077
+            # 비밀키는 서버 폴더에만 만들고 초대 파일에는 공개 인증서만 넣는다.
             openssl_cmd req -x509 -newkey rsa:2048 -nodes \
                 -keyout "$root/cert.key" -out "$root/cert.crt" -days 7 \
                 -subj "/CN=$host" -addext "subjectAltName=DNS:$host" >/dev/null 2>&1
@@ -90,6 +94,7 @@ print(host)
         { printf '%s\n' "$host"; cat "$root/cert.crt"; } > "$root/invite.txt"
         echo "Share $root/invite.txt with the clients; keep cert.key private."
         if [ "$relay" -eq 1 ]; then
+            # WSL NAT는 외부 UDP를 직접 받지 못하므로 Windows 중계를 함께 실행한다.
             "$root/bin/h3chat-relay-win.exe" "$tail_ip" "$bind_address" &
             relay_pid=$!
             sleep 1
@@ -106,6 +111,7 @@ print(host)
             exec "$root/bin/server" "$bind_address" 4433
         ;;
     join)
+        # 초대 파일의 호스트 이름과 인증서가 일치하는지 먼저 확인한다.
         [ "$#" -ge 3 ] || usage
         invite=$1
         user=$2

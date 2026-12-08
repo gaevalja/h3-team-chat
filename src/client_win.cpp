@@ -1,5 +1,5 @@
-// Team: TODO - add names, student IDs, and individual contributions before submission.
-// Windows client: WinHTTP requires HTTP/3; the invite pins the server certificate.
+// Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
+// Windows 클라이언트: WinHTTP에서 HTTP/3만 허용하고 초대 파일로 서버 인증서를 고정한다.
 
 #include <windows.h>
 #include <winhttp.h>
@@ -32,6 +32,7 @@ static std::string utf8(const wchar_t* text) {
 
 static bool read_invite(const wchar_t* path, std::wstring& host,
                         std::vector<BYTE>& expected_cert) {
+    // 첫 줄은 서버 이름, 나머지는 PEM 인증서다. 비교하기 쉽도록 DER로 변환한다.
     std::ifstream file(std::filesystem::path(path), std::ios::binary);
     if (!file) return false;
     std::string invite((std::istreambuf_iterator<char>(file)), {});
@@ -66,6 +67,7 @@ static bool read_media(const wchar_t* path, std::vector<BYTE>& body) {
 }
 
 static bool save_new_file(const wchar_t* path, const std::vector<BYTE>& body) {
+    // CREATE_NEW로 기존 다운로드 파일의 덮어쓰기를 막는다.
     HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
@@ -100,6 +102,7 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
 
+    // list/send/photo/voice/get 명령을 서버의 HTTP 경로에 대응시킨다.
     std::wstring method = L"GET", path = L"/events";
     std::wstring type = L"text/plain";
     std::vector<BYTE> body;
@@ -152,7 +155,7 @@ int wmain(int argc, wchar_t** argv) {
     BOOL required = TRUE;
     DWORD security = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
     DWORD no_redirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    // Only the expected invite certificate is accepted; the body is sent after pinning.
+    // HTTP/1.1로 내려가지 않게 하고, 자체 서명 인증서는 아래에서 초대 파일과 직접 비교한다.
     if (!WinHttpSetOption(request.h, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &protocol, sizeof(protocol)) ||
         !WinHttpSetOption(request.h, WINHTTP_OPTION_HTTP_PROTOCOL_REQUIRED, &required, sizeof(required)) ||
         !WinHttpSetOption(request.h, WINHTTP_OPTION_SECURITY_FLAGS, &security, sizeof(security)) ||
@@ -169,6 +172,7 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     PCCERT_CONTEXT server_cert = nullptr;
+    // 본문 전송 전에 실제 서버 인증서와 초대 파일의 DER 바이트를 비교한다.
     DWORD cert_size = sizeof(server_cert);
     if (!WinHttpQueryOption(request.h, WINHTTP_OPTION_SERVER_CERT_CONTEXT,
                             &server_cert, &cert_size)) {
@@ -183,6 +187,7 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     if (!body.empty()) {
+        // 인증서가 일치한 경우에만 메시지·사진·음성 본문을 업로드한다.
         DWORD written = 0;
         if (!WinHttpWriteData(request.h, body.data(), static_cast<DWORD>(body.size()), &written) ||
             written != body.size()) {
@@ -195,6 +200,7 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     DWORD used = 0, length = sizeof(used);
+    // 서버 응답도 HTTP/3였는지 확인한다.
     if (!WinHttpQueryOption(request.h, WINHTTP_OPTION_HTTP_PROTOCOL_USED, &used, &length) ||
         used != WINHTTP_PROTOCOL_FLAG_HTTP3) {
         std::cerr << "Server did not use HTTP/3.\n";
@@ -211,6 +217,7 @@ int wmain(int argc, wchar_t** argv) {
                              WINHTTP_HEADER_NAME_BY_INDEX, &expected_length, &length,
                              WINHTTP_NO_HEADER_INDEX) || expected_length > 128 * 1024) return 1;
     std::vector<BYTE> response;
+    // Content-Length만큼만 읽어 중간에 끊긴 다운로드를 성공으로 처리하지 않는다.
     while (response.size() < expected_length) {
         BYTE chunk[4096];
         DWORD received = 0;

@@ -50,7 +50,8 @@
 #define MAX_BODY (128 * 1024)
 #define MAX_ITEMS 100
 
-// Team: TODO - add names, student IDs, and individual contributions before submission.
+// Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
+// UDP 소켓은 직접 다루고, QUIC/TLS/HTTP/3의 프로토콜 상태는 quiche가 관리한다.
 
 struct request {
     int64_t stream_id;
@@ -127,6 +128,7 @@ static struct connections *conns = NULL;
 static void timeout_cb(EV_P_ ev_timer *w, int revents);
 
 static void flush_egress(struct ev_loop *loop, struct conn_io *conn_io) {
+    // quiche가 만든 QUIC 패킷을 UDP로 보내고 다음 재전송 타이머를 예약한다.
     static uint8_t out[MAX_DATAGRAM_SIZE];
 
     quiche_send_info send_info;
@@ -162,7 +164,8 @@ static void flush_egress(struct ev_loop *loop, struct conn_io *conn_io) {
 static void mint_token(const uint8_t *dcid, size_t dcid_len,
                        struct sockaddr_storage *addr, socklen_t addr_len,
                        uint8_t *token, size_t *token_len) {
-    // shortcut: this example retry token is forgeable; replace before public deployment.
+    // shortcut: 이 Retry 토큰은 위조 가능하다; 공개 서비스에서는 서명 토큰으로 교체한다.
+    // 클라이언트 주소와 최초 연결 ID를 토큰에 넣어 Retry 응답 뒤 같은 주소인지 확인한다.
     memcpy(token, "quiche", sizeof("quiche") - 1);
     memcpy(token + sizeof("quiche") - 1, addr, addr_len);
     memcpy(token + sizeof("quiche") - 1 + addr_len, dcid, dcid_len);
@@ -308,6 +311,7 @@ static void remove_request(struct conn_io *conn_io, int64_t stream_id) {
 }
 
 static void send_pending_responses(struct conn_io *conn_io) {
+    // 흐름 제어 때문에 본문을 한 번에 못 보낼 수 있으므로 전송 위치를 보관한다.
     struct response **p = &conn_io->responses;
     while (*p != NULL) {
         struct response *r = *p;
@@ -321,6 +325,7 @@ static void send_pending_responses(struct conn_io *conn_io) {
             if (n <= 0 || (size_t) n < chunk) break;
         }
         if (r->offset == r->len) {
+            // 모든 바이트를 보낸 뒤 FIN으로 이 HTTP/3 스트림을 끝낸다.
             ssize_t n = quiche_h3_send_body(conn_io->http3, conn_io->conn,
                                             r->stream_id, NULL, 0, true);
             if (n == 0) {
@@ -372,6 +377,7 @@ static bool valid_user(const char *user) {
 }
 
 static void handle_request(struct conn_io *conn_io, struct request *req) {
+    // 스트림에서 완성된 요청을 경로별로 처리한다. 기록은 메모리에만 보관한다.
     if (req->too_large) {
         reply(conn_io, req->stream_id, "413", "text/plain", (uint8_t *) "too large\n", 10);
         return;
@@ -432,6 +438,7 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         return;
     }
     if (item_count == MAX_ITEMS) {
+        // 최근 100개만 유지해 서버 메모리 사용량을 제한한다.
         free(items[0].body);
         memmove(items, items + 1, (MAX_ITEMS - 1) * sizeof(items[0]));
         item_count--;
@@ -458,6 +465,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
     static uint8_t out[MAX_DATAGRAM_SIZE];
 
     while (1) {
+        // 비차단 UDP 소켓에 쌓인 데이터그램을 모두 읽는다.
         struct sockaddr_storage peer_addr;
         socklen_t peer_addr_len = sizeof(peer_addr);
         memset(&peer_addr, 0, peer_addr_len);
@@ -498,9 +506,11 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
             continue;
         }
 
+        // QUIC 목적지 연결 ID로 기존 클라이언트 연결을 찾는다.
         HASH_FIND(hh, conns->h, dcid, dcid_len, conn_io);
 
         if (conn_io == NULL) {
+            // 새 연결은 버전 협상과 Retry 주소 검증을 거친 뒤 생성한다.
             if (!quiche_version_is_supported(version)) {
 
                 ssize_t written = quiche_negotiate_version(scid, scid_len,
@@ -582,6 +592,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
             conns->local_addr_len,
         };
 
+        // UDP 바이트를 quiche에 넘겨 복호화·ACK·재전송 상태를 갱신한다.
         ssize_t done = quiche_conn_recv(conn_io->conn, buf, read, &recv_info);
 
         if (done < 0) {
@@ -591,6 +602,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
 
 
         if (quiche_conn_is_established(conn_io->conn)) {
+            // QUIC 연결 후에는 각 HTTP/3 스트림의 HEADERS/DATA/FINISHED를 처리한다.
             quiche_h3_event *ev;
 
             if (conn_io->http3 == NULL) {
@@ -624,6 +636,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                     }
 
                     case QUICHE_H3_EVENT_DATA: {
+                        // 스트림별 요청 본문을 모으되 최대 128 KiB까지만 받는다.
                         struct request *req = find_request(conn_io, s);
                         if (req == NULL) break;
                         uint8_t chunk[4096];
@@ -654,6 +667,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                     }
 
                     case QUICHE_H3_EVENT_FINISHED: {
+                        // 본문 수신이 끝나야 요청을 실행하고 스트림 상태를 해제한다.
                         struct request *req = find_request(conn_io, s);
                         if (req != NULL) {
                             handle_request(conn_io, req);
@@ -715,6 +729,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
 static void timeout_cb(EV_P_ ev_timer *w, int revents) {
     (void) revents;
     struct conn_io *conn_io = w->data;
+    // QUIC 손실 감지·재전송 타이머가 만료되면 새 송신 패킷을 만든다.
     quiche_conn_on_timeout(conn_io->conn);
     if (conn_io->http3 != NULL) send_pending_responses(conn_io);
 
@@ -770,6 +785,7 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
+    // HTTP/3는 TCP가 아닌 UDP 소켓을 사용한다.
     int sock = socket(local->ai_family, SOCK_DGRAM, 0);
     if (sock < 0) {
         perror("failed to create socket");

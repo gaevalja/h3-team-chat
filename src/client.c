@@ -49,7 +49,8 @@
 #define MAX_DATAGRAM_SIZE 1350
 #define MAX_BODY (128 * 1024)
 
-// Team: TODO - add names, student IDs, and individual contributions before submission.
+// Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
+// Linux/WSL 클라이언트: UDP 데이터그램을 직접 주고받고 HTTP/3는 quiche로 처리한다.
 
 static const char *method = "GET";
 static const char *path = "/events";
@@ -82,6 +83,7 @@ struct conn_io {
 };
 
 static void flush_egress(struct ev_loop *loop, struct conn_io *conn_io) {
+    // quiche가 만든 QUIC 패킷을 UDP로 보내고 다음 타이머를 등록한다.
     static uint8_t out[MAX_DATAGRAM_SIZE];
 
     quiche_send_info send_info;
@@ -136,6 +138,7 @@ static int for_each_header(uint8_t *name, size_t name_len,
 }
 
 static void send_pending_body(struct conn_io *conn_io) {
+    // 흐름 제어로 일부만 써질 수 있어 남은 요청 본문을 다음 기회에 이어 보낸다.
     if (request_stream < 0 || request_offset == request_len) return;
     ssize_t n = quiche_h3_send_body(conn_io->http3, conn_io->conn,
                                     request_stream, request_body + request_offset,
@@ -179,6 +182,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
             conn_io->local_addr_len,
         };
 
+        // 받은 UDP 데이터그램을 QUIC 연결에 전달한다.
         ssize_t done = quiche_conn_recv(conn_io->conn, buf, read, &recv_info);
 
         if (done < 0) {
@@ -194,6 +198,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
     }
 
     if (quiche_conn_is_established(conn_io->conn) && !req_sent) {
+        // TLS 협상에서 HTTP/3(h3)가 선택된 뒤 요청 스트림을 연다.
         const uint8_t *app_proto;
         size_t app_proto_len;
 
@@ -309,6 +314,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                 }
 
                 case QUICHE_H3_EVENT_DATA: {
+                    // 파일 다운로드면 새 파일에, 목록·응답이면 표준 출력에 쓴다.
                     for (;;) {
                         ssize_t len = quiche_h3_recv_body(conn_io->http3,
                                                           conn_io->conn, s,
@@ -331,6 +337,7 @@ static void recv_cb(EV_P_ ev_io *w, int revents) {
                 }
 
                 case QUICHE_H3_EVENT_FINISHED:
+                    // 선언된 Content-Length와 실제 수신량이 같은지 확인한다.
                     if (expected_length >= 0 &&
                         received_length != (size_t) expected_length) {
                         fprintf(stderr, "incomplete response: expected %lld, got %zu bytes\n",
@@ -387,6 +394,7 @@ static void timeout_cb(EV_P_ ev_timer *w, int revents) {
 }
 
 int main(int argc, char *argv[]) {
+    // CLI 명령을 HTTP 메서드·경로·본문으로 변환한다.
     if (argc < 5) {
         fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | get <id> <output>\n", argv[0]);
         return 2;
@@ -446,6 +454,7 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
+    // 서버 주소로 보낼 비차단 UDP 소켓을 만든다.
     int sock = socket(peer->ai_family, SOCK_DGRAM, 0);
     if (sock < 0) {
         perror("failed to create socket");
@@ -468,6 +477,7 @@ int main(int argc, char *argv[]) {
         sizeof(QUICHE_H3_APPLICATION_PROTOCOL) - 1);
 
     const char *cert_file = getenv("H3_CERT_FILE");
+    // 초대 파일에서 추출한 인증서(또는 cert.crt)를 신뢰 기준으로 서버를 검증한다.
     if (quiche_config_load_verify_locations_from_file(config,
             cert_file != NULL ? cert_file : "./cert.crt") != 0) {
         fprintf(stderr, "server certificate could not be loaded\n");
@@ -489,8 +499,6 @@ int main(int argc, char *argv[]) {
     if (getenv("SSLKEYLOGFILE")) {
       quiche_config_log_keys(config);
     }
-
-    // ABC: old config creation here
 
     uint8_t scid[LOCAL_CONN_ID_LEN];
     int rng = open("/dev/urandom", O_RDONLY);

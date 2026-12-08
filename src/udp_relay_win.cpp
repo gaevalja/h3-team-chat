@@ -1,5 +1,5 @@
-// Team: TODO - add names, student IDs, and individual contributions before submission.
-// Forward UDP only from the Windows Tailscale IPv4 address to the WSL server.
+// Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
+// Windows Tailscale IPv4 주소에서 받은 UDP 패킷을 WSL 서버로 전달한다.
 
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -8,10 +8,11 @@
 #include <cstdio>
 #include <cstring>
 
-// shortcut: IPv4 and 32 peers cover the class demo; add IPv6 and a larger table if needed.
+// shortcut: 수업 시연에 맞춰 IPv4와 32명까지만 지원한다; 필요하면 IPv6와 연결 표를 확장한다.
 #define MAX_PEERS 32
 
 struct Peer {
+    // 외부 클라이언트마다 WSL행 UDP 소켓을 하나씩 둬 응답 목적지를 구분한다.
     SOCKET socket = INVALID_SOCKET;
     sockaddr_in client{};
     ULONGLONG last_seen = 0;
@@ -36,6 +37,7 @@ int main(int argc, char** argv) {
     }
 
     SOCKET listener = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    // 모든 인터페이스가 아닌 Windows Tailscale 주소의 UDP 4433에만 바인딩한다.
     if (listener == INVALID_SOCKET ||
         bind(listener, reinterpret_cast<sockaddr*>(&listen_addr), sizeof(listen_addr)) != 0) {
         std::fprintf(stderr, "Cannot bind Tailscale UDP 4433: %d\n", WSAGetLastError());
@@ -49,6 +51,7 @@ int main(int argc, char** argv) {
     char packet[2048];
     int result = 0;
     for (;;) {
+        // 외부 수신 소켓과 각 클라이언트의 WSL행 소켓을 함께 감시한다.
         fd_set reads;
         FD_ZERO(&reads);
         FD_SET(listener, &reads);
@@ -64,6 +67,7 @@ int main(int argc, char** argv) {
         }
 
         if (FD_ISSET(listener, &reads)) {
+            // 클라이언트 주소·포트를 기준으로 대응하는 WSL행 소켓을 재사용한다.
             sockaddr_in from{};
             int from_len = sizeof(from);
             int n = recvfrom(listener, packet, sizeof(packet), 0,
@@ -104,6 +108,7 @@ int main(int argc, char** argv) {
             }
         }
         for (Peer& peer : peers) {
+            // WSL 서버의 응답을 원래 Tailscale 클라이언트에게 돌려준다.
             if (peer.socket != INVALID_SOCKET && FD_ISSET(peer.socket, &reads)) {
                 int n = recv(peer.socket, packet, sizeof(packet), 0);
                 if (n > 0) {
@@ -118,6 +123,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (peer.socket != INVALID_SOCKET && GetTickCount64() - peer.last_seen > 60000) {
+                // 오래 사용하지 않은 매핑은 닫아 소켓 수를 제한한다.
                 closesocket(peer.socket);
                 peer.socket = INVALID_SOCKET;
             }
