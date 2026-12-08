@@ -3,9 +3,18 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 usage() {
-    echo "server: $0 server <MagicDNS-name> <bind-address>" >&2
+    echo "server: $0 server [<MagicDNS-name> <bind-address>]" >&2
     echo "client: $0 join <invite.txt> <user> <list|send|photo|voice|get> [args]" >&2
     exit 2
+}
+
+openssl_cmd() {
+    if [ -x "$root/bin/openssl" ]; then
+        OPENSSL_CONF=/dev/null LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            "$root/bin/openssl" "$@"
+    else
+        openssl "$@"
+    fi
 }
 
 [ "$#" -ge 1 ] || usage
@@ -14,31 +23,85 @@ shift
 
 case "$mode" in
     server)
-        [ "$#" -eq 2 ] || usage
-        host=$1
-        bind_address=$2
+        relay=0
+        if [ "$#" -eq 0 ]; then
+            command -v python3 >/dev/null 2>&1 || {
+                echo 'Python 3 is required to read Tailscale status.' >&2; exit 1;
+            }
+            if command -v wslinfo >/dev/null 2>&1; then
+                tail_cli='/mnt/c/Program Files/Tailscale/tailscale.exe'
+                [ -x "$tail_cli" ] || tail_cli=$(command -v tailscale.exe || true)
+                [ -x "$tail_cli" ] || {
+                    echo 'Install and sign in to Tailscale on Windows first.' >&2; exit 1;
+                }
+                [ -f "$root/bin/h3chat-relay-win.exe" ] || {
+                    echo 'Windows UDP relay is missing from this WSL bundle.' >&2; exit 1;
+                }
+                bind_address=$(ip -4 -o addr show dev eth0 | awk 'NR == 1 { split($4, a, "/"); print a[1] }')
+                tail_ip=$("$tail_cli" ip -4 | tr -d '\r\n')
+                relay=1
+            else
+                command -v tailscale >/dev/null 2>&1 || {
+                    echo 'Install and sign in to Tailscale first.' >&2; exit 1;
+                }
+                tail_cli=tailscale
+                bind_address=$("$tail_cli" ip -4 | tr -d '\r\n')
+            fi
+            host=$("$tail_cli" status --json | python3 -c '
+import json, sys
+state = json.load(sys.stdin)
+host = state.get("Self", {}).get("DNSName", "").rstrip(".")
+if state.get("BackendState") != "Running" or not host:
+    sys.exit(1)
+print(host)
+') || {
+                echo 'Tailscale must be signed in and running.' >&2; exit 1;
+            }
+            [ -n "$bind_address" ] && [ "$bind_address" != '0.0.0.0' ] || {
+                echo 'Cannot find a local address for the server.' >&2; exit 1;
+            }
+        elif [ "$#" -eq 2 ]; then
+            host=$1
+            bind_address=$2
+        else
+            usage
+        fi
         case "$host" in ''|*[!A-Za-z0-9.-]*) echo 'Use a DNS hostname.' >&2; exit 2;; esac
         if command -v wslinfo >/dev/null 2>&1 &&
            [ "$(wslinfo --networking-mode 2>/dev/null || true)" = nat ] &&
-           [ "$bind_address" != localhost ] && [ "$bind_address" != 127.0.0.1 ]; then
-            echo 'WSL NAT cannot receive remote HTTP/3 UDP. Enable mirrored networking first.' >&2
+           [ "$bind_address" != localhost ] && [ "$bind_address" != 127.0.0.1 ] &&
+           [ "$relay" -eq 0 ]; then
+            echo 'Use server without arguments to start the Windows Tailscale UDP relay.' >&2
             exit 1
         fi
         if [ -e "$root/cert.crt" ] || [ -e "$root/cert.key" ]; then
             [ -f "$root/cert.crt" ] && [ -f "$root/cert.key" ] || {
                 echo 'Incomplete server certificate/key pair.' >&2; exit 1;
             }
-            openssl x509 -in "$root/cert.crt" -noout -checkhost "$host" >/dev/null 2>&1 || {
+            openssl_cmd x509 -in "$root/cert.crt" -noout -checkhost "$host" >/dev/null 2>&1 || {
                 echo 'Existing certificate is for another hostname.' >&2; exit 1;
             }
         else
             umask 077
-            openssl req -x509 -newkey rsa:2048 -nodes \
+            openssl_cmd req -x509 -newkey rsa:2048 -nodes \
                 -keyout "$root/cert.key" -out "$root/cert.crt" -days 7 \
-                -subj "/CN=$host" -addext "subjectAltName=DNS:$host" >/dev/null
+                -subj "/CN=$host" -addext "subjectAltName=DNS:$host" >/dev/null 2>&1
         fi
         { printf '%s\n' "$host"; cat "$root/cert.crt"; } > "$root/invite.txt"
         echo "Share $root/invite.txt with the clients; keep cert.key private."
+        if [ "$relay" -eq 1 ]; then
+            "$root/bin/h3chat-relay-win.exe" "$tail_ip" "$bind_address" &
+            relay_pid=$!
+            sleep 1
+            kill -0 "$relay_pid" 2>/dev/null || {
+                echo 'Windows Tailscale UDP relay could not start.' >&2; exit 1;
+            }
+            trap 'kill "$relay_pid" 2>/dev/null || true; wait "$relay_pid" 2>/dev/null || true' EXIT
+            trap 'exit 130' INT TERM
+            H3_CERT_FILE="$root/cert.crt" H3_KEY_FILE="$root/cert.key" \
+                "$root/bin/server" "$bind_address" 4433
+            exit $?
+        fi
         H3_CERT_FILE="$root/cert.crt" H3_KEY_FILE="$root/cert.key" \
             exec "$root/bin/server" "$bind_address" 4433
         ;;
@@ -53,7 +116,7 @@ case "$mode" in
         cert=$(mktemp)
         trap 'rm -f "$cert"' EXIT HUP INT TERM
         sed '1d' "$invite" > "$cert"
-        openssl x509 -in "$cert" -noout -checkhost "$host" >/dev/null 2>&1 || {
+        openssl_cmd x509 -in "$cert" -noout -checkhost "$host" >/dev/null 2>&1 || {
             echo 'Invite certificate does not match its hostname.' >&2; exit 1;
         }
         H3_CERT_FILE="$cert" "$root/bin/client" "$host" 4433 "$user" "$@"

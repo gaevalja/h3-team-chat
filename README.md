@@ -4,52 +4,42 @@ Tailscale 네트워크에서 채팅과 사진·녹음 파일을 주고받는 HTT
 
 ## 다운로드
 
-[최신 Release](https://github.com/nighthawk-761/h3-team-chat/releases/latest)의 **Assets**에서 사용하는 PC에 맞는 ZIP을 클릭해 받으세요. Windows에서는 다운로드한 ZIP을 우클릭해 **모두 압축 풀기**를 선택합니다. GitHub의 **Code → Download ZIP**은 실행 파일이 없는 소스 코드입니다.
+[최신 Release](https://github.com/nighthawk-761/h3-team-chat/releases/latest)의 **Assets**에서 사용하는 PC에 맞는 파일을 받으세요. Windows에서는 ZIP을 우클릭해 **모두 압축 풀기**를 선택합니다. GitHub의 **Code → Download ZIP**은 실행 파일이 없는 소스 코드입니다.
 
 | 파일 | 들어 있는 것 | 필요한 PC |
 | --- | --- | --- |
 | [h3chat-windows-x64.zip](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-windows-x64.zip) | `h3chat-win.exe` 클라이언트 | Windows 11 클라이언트 |
-| [h3chat-wsl-ubuntu22.04-x64.zip](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.zip) | `h3chat.sh`, Linux 서버·클라이언트 | Ubuntu 22.04 x86-64 또는 WSL2 Ubuntu 22.04 |
+| [h3chat-wsl-ubuntu22.04-x64.tar.gz](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.tar.gz) | 서버·클라이언트, 인증서 도구, Windows UDP 중계 실행 파일 | Ubuntu 22.04 x86-64 또는 WSL2 Ubuntu 22.04 |
 
 Windows PC 두 대를 클라이언트로 쓸 수 있습니다. **서버는 Linux/WSL에서 실행**해야 하므로, 한 PC가 서버를 맡는다면 그 PC에는 WSL2가 필요합니다. Windows 네이티브 서버 `.exe`는 포함되어 있지 않습니다.
 
 ## 준비
 
 1. 모든 PC를 같은 [Tailscale tailnet](https://tailscale.com/kb/1017/install)에 연결합니다. Windows에서 WSL2를 쓸 때 Tailscale은 **Windows에만** 설치합니다.
-2. 서버 PC에서 [MagicDNS](https://tailscale.com/kb/1081/magicdns) 이름을 확인합니다. Windows의 Tailscale 앱 또는 `tailscale status`에서 보이는 `server-name.tailnet.ts.net` 형태의 이름을 사용하세요.
+2. 서버 PC의 Tailscale이 로그인되어 실행 중이어야 합니다. 실행 스크립트가 [MagicDNS](https://tailscale.com/kb/1081/magicdns) 이름과 Tailscale IP를 자동으로 읽습니다.
 3. 서버의 UDP **4433** 포트로 클라이언트가 접근할 수 있어야 합니다. 포트 포워딩이나 Tailscale Funnel은 필요하지 않습니다.
-4. 서버의 Ubuntu/WSL에는 `openssl`이 필요합니다. 없다면 `sudo apt update && sudo apt install openssl unzip`으로 설치합니다.
+4. 제공 배포 파일을 쓰면 Rust, quiche, OpenSSL CLI를 따로 설치할 필요가 없습니다. Ubuntu 22.04 기본 도구인 Python 3, `tar`, `ip`는 사용합니다.
 
 ### 서버가 WSL2인 경우
 
-Windows Tailscale과 WSL2의 기본 NAT 조합에서는 HTTP/3 UDP 수신이 되지 않을 수 있습니다. Windows 11 22H2 이상의 [WSL mirrored networking](https://learn.microsoft.com/windows/wsl/networking)을 설정합니다.
+WSL 서버는 Windows Tailscale의 IPv4 주소를 자동으로 읽고, ZIP에 포함된 작은 Windows UDP 중계 프로그램을 시작합니다. 중계 프로그램은 **Windows Tailscale IP의 UDP 4433에만** 바인딩하고 WSL 서버로 패킷을 전달합니다. 따라서 WSL NAT에서도 `.wslconfig` 수정이나 `mirrored` 전환이 필요하지 않습니다. Windows와 WSL에 Tailscale을 중복 설치하지 마세요. 중계 프로그램이 Windows 방화벽에 차단되면 이 프로그램의 **Tailscale 피어 UDP 4433 수신만** 허용해야 합니다. 방화벽을 자동으로 변경하지는 않습니다.
 
-1. PowerShell에서 `notepad $env:USERPROFILE\.wslconfig`를 실행합니다. 기존 설정을 보존하면서 `[wsl2]` 항목에 `networkingMode=mirrored`를 넣습니다. 파일이 없다면 다음 내용으로 만듭니다.
-
-   ```ini
-   [wsl2]
-   networkingMode=mirrored
-   ```
-
-2. 실행 중인 WSL 작업을 저장하고 PowerShell에서 `wsl --shutdown`을 실행합니다. WSL을 다시 열어 `wslinfo --networking-mode`가 `mirrored`인지 확인합니다.
-3. UDP 4433 수신이 차단되면 Windows 방화벽과 Hyper-V 방화벽에서 **Tailscale 피어만** 이 포트에 접근하도록 허용합니다. Windows/WSL 설정별 방법은 위 Microsoft 문서를 참고하세요. 서버를 `0.0.0.0`에 바인딩하면 모든 WSL 인터페이스에서 수신하므로 방화벽 제한이 필요합니다.
-
-이 개발 환경에서 WSL NAT의 Windows→WSL UDP 전달은 실패했습니다. Mirrored 모드의 실제 두 PC 간 Tailscale 경로는 아직 검증하지 못했습니다. 시연 안정성이 중요하면 Tailscale이 직접 설치된 Linux PC에서 서버를 실행하는 편이 단순합니다.
+이 개발 환경의 WSL NAT에서 Windows·WSL 클라이언트 연결과 128KiB 파일 왕복을 확인했습니다. **다른 두 PC 간 Tailscale 연결은 아직 확인하지 못했습니다.**
 
 ## 서버 실행
 
-WSL/Linux에서 다음 명령으로 WSL용 ZIP을 받고, 압축을 푼 폴더로 이동합니다. `curl`이 없다면 먼저 `sudo apt install curl`을 실행하세요.
+WSL/Linux에서 다음 명령으로 배포 파일을 받고 실행합니다. 추가 패키지 설치는 필요하지 않습니다.
 
 ```sh
-curl -fL -o h3chat-wsl-ubuntu22.04-x64.zip https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.zip
-unzip h3chat-wsl-ubuntu22.04-x64.zip
+python3 -c 'import urllib.request; urllib.request.urlretrieve("https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.tar.gz", "h3chat-wsl.tar.gz")'
+tar -xzf h3chat-wsl.tar.gz
 cd h3chat-wsl
-./h3chat.sh server server-name.tailnet.ts.net 0.0.0.0
+./h3chat.sh server
 ```
 
-Linux PC에 Tailscale을 직접 설치했다면 마지막 인수로 `0.0.0.0` 대신 그 PC의 Tailscale IPv4 주소를 쓰는 것이 좋습니다(`tailscale ip -4`로 확인). 명령이 처음 실행될 때 `cert.crt`, `cert.key`, `invite.txt`가 생성됩니다. 서버 터미널은 켜 둡니다.
+명령이 Tailscale 이름과 IP를 자동으로 확인하고 `cert.crt`, `cert.key`, `invite.txt`를 생성합니다. WSL에서는 Windows UDP 중계도 함께 시작합니다. 서버 터미널은 켜 둡니다. 직접 주소를 지정하는 `./h3chat.sh server <MagicDNS-이름> <바인딩-주소>`도 로컬 테스트용으로 남아 있습니다.
 
-**`invite.txt`만** 신뢰할 수 있는 방법으로 팀원에게 전달하세요. WSL과 같은 Windows PC로 복사할 때는 WSL에서 `explorer.exe .`를 실행해 열린 탐색기에서 `invite.txt`를 복사할 수 있습니다. 다른 PC에는 사설 파일 전송 등 신뢰할 수 있는 경로를 사용하세요. `cert.key`는 서버 밖으로 보내거나 GitHub에 올리면 안 됩니다. 인증서 유효 기간은 7일입니다. 만료되면 서버를 중지하고 새 폴더에 ZIP을 다시 풀어 서버 명령을 실행한 뒤, 새 `invite.txt`를 팀원에게 전달하세요.
+**`invite.txt`만** 신뢰할 수 있는 방법으로 팀원에게 전달하세요. WSL과 같은 Windows PC로 복사할 때는 WSL에서 `explorer.exe .`를 실행해 열린 탐색기에서 `invite.txt`를 복사할 수 있습니다. 다른 PC에는 사설 파일 전송 등 신뢰할 수 있는 경로를 사용하세요. `cert.key`는 서버 밖으로 보내거나 GitHub에 올리면 안 됩니다. 인증서 유효 기간은 7일입니다. 만료되면 서버를 중지하고 새 폴더에 배포 파일을 다시 풀어 서버 명령을 실행한 뒤, 새 `invite.txt`를 팀원에게 전달하세요.
 
 ## Windows 클라이언트
 
@@ -67,7 +57,7 @@ Windows용 ZIP을 압축 해제하고 받은 `invite.txt`를 `h3chat-windows` �
 
 ## WSL/Linux 클라이언트
 
-WSL용 ZIP을 풀고 서버의 `invite.txt`를 `h3chat-wsl` 폴더에 넣습니다.
+WSL용 `tar.gz`를 풀고 서버의 `invite.txt`를 `h3chat-wsl` 폴더에 넣습니다.
 
 ```sh
 cd h3chat-wsl
@@ -85,12 +75,12 @@ cd h3chat-wsl
 | 증상 | 확인할 것 |
 | --- | --- |
 | `tailscale ping` 실패 | 두 PC의 Tailscale 로그인, 같은 tailnet, MagicDNS 이름 |
-| Ping은 성공하지만 연결 실패 | 서버 실행 여부, UDP 4433 방화벽, WSL `mirrored` 모드. Ping 성공만으로 앱 포트가 열린 것은 아닙니다. |
+| Ping은 성공하지만 연결 실패 | 서버·Windows UDP 중계 실행 여부와 Windows 방화벽의 Tailscale UDP 4433 수신. Ping 성공만으로 앱 포트가 열린 것은 아닙니다. |
 | `Server certificate differs from invite` | 서버에서 새 `invite.txt`를 다시 받아 이전 파일을 교체 |
 | Windows HTTP/3 오류 | Windows 11인지, UDP 4433 통신이 가능한지 확인. HTTP/1.1로 자동 전환하지 않습니다. |
 | Linux 실행 파일이 실행되지 않음 | 제공 바이너리는 Ubuntu 22.04 x86-64 기준입니다. 다른 배포판에서는 아래 소스 빌드를 사용하세요. |
 
-Tailscale 없이 WSL/Linux 한 PC에서 기능을 확인하려면 두 터미널을 열어 첫 터미널에서 `./h3chat.sh server localhost localhost`, 둘째 터미널에서 `./h3chat.sh join invite.txt alice send hello`를 실행하세요. WSL NAT에서 Windows `.exe`의 localhost UDP 접속은 이 환경에서 실패했으므로 Windows 확인에는 접근 가능한 서버 IP가 필요합니다.
+Tailscale 없이 WSL/Linux 한 PC에서 기능을 확인하려면 두 터미널을 열어 첫 터미널에서 `./h3chat.sh server localhost localhost`, 둘째 터미널에서 `./h3chat.sh join invite.txt alice send hello`를 실행하세요. Windows `.exe`와 WSL 서버를 같은 PC에서 확인하려면 자동 서버 명령으로 Windows Tailscale UDP 중계를 시작하세요.
 
 ## 소스 빌드와 과제 제출
 
@@ -104,7 +94,7 @@ make cert
 ./tests/launcher-smoke.sh
 ```
 
-Windows 클라이언트를 직접 빌드하려면 Visual Studio 2022 C++ 도구의 **Developer Command Prompt**에서 `build-windows.cmd`를 실행합니다. 결과물은 `bin\h3chat-win.exe`입니다. Linux C 서버·클라이언트는 `socket()`/`recvfrom()`/`sendto()`를 사용하고 quiche가 QUIC·TLS·HTTP/3를 처리합니다. Windows 클라이언트는 OS의 WinHTTP를 사용합니다.
+Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 2022 C++ 도구의 **Developer Command Prompt**에서 `build-windows.cmd`를 실행합니다. 결과물은 `bin\h3chat-win.exe`와 `bin\h3chat-relay-win.exe`입니다. 소스에서 WSL 자동 서버를 실행할 때는 Windows 빌드의 `h3chat-relay-win.exe`를 WSL 프로젝트의 `bin/`에도 복사하세요. WSL 배포 파일에는 이미 들어 있습니다. Linux C 서버·클라이언트는 `socket()`/`recvfrom()`/`sendto()`를 사용하고 quiche가 QUIC·TLS·HTTP/3를 처리합니다. Windows 클라이언트는 OS의 WinHTTP를 사용합니다.
 
 과제 제출은 소스 코드, Makefile, README를 담은 ZIP으로 하세요. **팀원 이름·학번·실제 담당 작업**을 아래 표와 `src/`의 `Team: TODO` 주석에 채워야 합니다. 현재는 사용자 정보가 없어 자리표시자입니다. 컴파일된 바이너리, `cert.key`, `invite.txt`는 소스 제출물에 포함하지 마세요.
 
@@ -126,6 +116,6 @@ Windows 클라이언트를 직접 빌드하려면 Visual Studio 2022 C++ 도구�
 | `GET /events` | 메시지·파일 목록 |
 | `GET /file/<id>` | 원본 파일 다운로드 |
 
-로컬 Linux 테스트 두 개와 Windows 네이티브 클라이언트의 채팅·사진·음성·128KiB 파일 왕복 및 잘못된 인증서 거부를 확인했습니다. 실제 다른 PC 사이의 Tailscale/WSL mirrored 경로는 확인하지 못했습니다.
+로컬 Linux 테스트 두 개, Windows 네이티브 클라이언트의 채팅·사진·음성·128KiB 파일 왕복 및 잘못된 인증서 거부를 확인했습니다. WSL NAT의 Windows UDP 중계 경로에서 Windows·WSL 클라이언트의 메시지 전송과 128KiB 파일 왕복도 확인했습니다. 실제 다른 PC 사이의 Tailscale 경로는 확인하지 못했습니다.
 
 이 코드는 **사설 tailnet의 수업 시연용**입니다. 사용자 인증이 없어 `x-user`는 표시 이름일 뿐이고, quiche 예제에서 가져온 stateless retry 토큰은 예측 가능합니다. 공개 인터넷에 서버를 노출하지 마세요. C 네트워크 코드는 [Cloudflare quiche 예제](https://github.com/cloudflare/quiche/tree/499e8a28828880b43b9c1b4d4a8f9a85c5a98e39/quiche/examples)를 참고했으며 원본 라이선스 고지가 소스에 남아 있습니다.
