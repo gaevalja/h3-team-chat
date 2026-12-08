@@ -1,0 +1,6 @@
+bin/
+third_party/
+cert.crt
+cert.key
+invite.txt
+*.zip
