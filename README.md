@@ -1,14 +1,14 @@
 # H3 Team Chat
 
-Tailscale 네트워크에서 채팅, 사진·녹음 파일, 최대 16GiB의 일반 파일을 주고받는 HTTP/3 과제 프로젝트입니다. 서버와 Linux/WSL 클라이언트는 C와 quiche로 UDP 소켓을 직접 사용합니다. Windows 11 클라이언트는 C++과 Windows WinHTTP의 HTTP/3 기능을 사용합니다.
+Tailscale 네트워크에서 채팅, 사진·녹음 파일, 최대 16GiB의 일반 파일을 주고받는 HTTP/3 과제 프로젝트입니다. 서버와 클라이언트는 Linux/WSL에서 C와 quiche로 UDP 소켓을 직접 사용합니다.
 
 ## 바로 시작하기
 
-**구성:** 서버 PC는 WSL2 Ubuntu 22.04 또는 Linux에서 서버를 실행합니다. 상대 PC는 Windows 11 실행 파일이나 WSL 클라이언트로 접속합니다. 두 PC 모두 같은 Tailscale tailnet에 로그인하세요. WSL을 쓰는 PC의 Tailscale은 Windows에만 설치합니다. Linux/WSL의 실시간 채팅은 하나의 공용 방이며 동시에 최대 32명이 참여할 수 있습니다.
+**구성:** 서버와 모든 클라이언트를 WSL2 Ubuntu 22.04 또는 Linux에서 실행합니다. 두 PC 모두 같은 Tailscale tailnet에 로그인하세요. WSL을 쓰는 PC의 Tailscale은 Windows에만 설치합니다. 실시간 채팅은 하나의 공용 방이며 동시에 최대 32명이 참여할 수 있습니다. Windows 네이티브 채팅 클라이언트는 제공하지 않습니다.
 
-**기존 버전에서 업데이트한다면:** 기존 서버를 먼저 종료하고 Linux/WSL 배포 파일을 최신 Release로 교체하세요. Windows 실행 파일은 기존 버전 그대로 사용합니다. 새 WSL 압축 파일을 기존 `h3chat-wsl` 폴더와 같은 위치에 풀면 `data/`의 저장 파일과 인증서가 유지됩니다. 새 폴더에 풀 경우에는 기존 `data/`와 `cert.crt`, `cert.key`, `invite.txt`를 함께 옮겨야 기존 파일 ID와 초대 파일을 계속 사용할 수 있습니다.
+**기존 버전에서 업데이트한다면:** 기존 서버와 채팅을 먼저 종료하고 Linux/WSL 배포 파일을 최신 Release로 교체하세요. 새 압축 파일을 기존 `h3chat-wsl` 폴더와 같은 위치에 풀면 `data/`의 저장 파일과 인증서가 유지됩니다. 새 폴더에 풀 경우에는 기존 `data/`와 `cert.crt`, `cert.key`, `invite.txt`를 함께 옮겨야 기존 파일 ID와 초대 파일을 계속 사용할 수 있습니다.
 
-**1. 서버 PC의 WSL에서 다운로드하고 실행**
+**1. 서버 PC의 WSL/Linux에서 다운로드하고 실행**
 
 ```sh
 python3 -c 'import urllib.request; urllib.request.urlretrieve("https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.tar.gz", "h3chat-wsl.tar.gz")'
@@ -19,20 +19,7 @@ cd h3chat-wsl
 
 서버 터미널은 켜 두세요. 이 명령이 만든 `invite.txt`를 상대 PC에 전달합니다. **`cert.key`는 전달하지 마세요.**
 
-**2. Windows 클라이언트에서 접속**
-
-[Windows ZIP 다운로드](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-windows-x64.zip) → 압축 풀기 → 받은 `invite.txt`를 `h3chat-windows` 폴더에 넣기 → 그 폴더에서 PowerShell 열기:
-
-```powershell
-.\bin\h3chat-win.exe .\invite.txt alice send "안녕하세요"
-.\bin\h3chat-win.exe .\invite.txt alice list
-.\bin\h3chat-win.exe .\invite.txt alice photo .\picture.png
-.\bin\h3chat-win.exe .\invite.txt alice voice .\greeting.wav
-.\bin\h3chat-win.exe .\invite.txt alice file .\video.mp4
-.\bin\h3chat-win.exe .\invite.txt alice get 0123456789abcdef0123456789abcdef .\received.mp4
-```
-
-**3. WSL/Linux 클라이언트에서 접속할 때**
+**2. 다른 WSL/Linux PC에서 접속**
 
 자기 PC에서 1번의 다운로드·압축 해제·`cd h3chat-wsl`까지만 실행하고, 서버에서 받은 `invite.txt`를 그 폴더에 넣은 다음:
 
@@ -40,7 +27,7 @@ cd h3chat-wsl
 ./h3chat.sh chat invite.txt bob
 ```
 
-Linux/WSL에서는 `chat`이 접속 인원·닉네임과 새 메시지, 입장·퇴장을 약 2초마다 보여줍니다. 메시지를 입력하고 Enter를 누르면 전송됩니다. 채팅창에서 `/file /path/to/video.mp4`로 업로드하면 원래 파일 이름이 채팅 목록에 표시됩니다. 상대가 `/get 파일ID`를 입력하면 현재 폴더에 원래 이름으로 저장됩니다. 다른 이름으로 받으려면 `/get 파일ID 새이름.mp4`를 입력하세요. 경로에 공백이 있어도 따옴표 없이 입력합니다. 전송 중에도 채팅 상태가 갱신되며, `/quit`으로 나가면 진행 중인 전송이 취소됩니다. Windows 클라이언트는 기존처럼 `list`를 다시 실행해 새 메시지를 확인하며 온라인 인원에 포함되지 않습니다.
+`chat`은 접속 인원·닉네임과 새 메시지, 입장·퇴장을 약 2초마다 보여줍니다. 메시지를 입력하고 Enter를 누르면 전송됩니다. 채팅창에서 `/file /path/to/video.mp4`로 업로드하면 원래 파일 이름이 채팅 목록에 표시됩니다. 상대가 `/get 파일ID`를 입력하면 현재 폴더에 원래 이름으로 저장됩니다. 다른 이름으로 받으려면 `/get 파일ID 새이름.mp4`를 입력하세요. 경로에 공백이 있어도 따옴표 없이 입력합니다. 전송 중에도 채팅 상태가 갱신되며, `/quit`으로 나가면 진행 중인 전송이 취소됩니다.
 
 ```sh
 ./h3chat.sh join invite.txt bob send '안녕하세요'
@@ -51,20 +38,19 @@ Linux/WSL에서는 `chat`이 접속 인원·닉네임과 새 메시지, 입장·
 ./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef
 ```
 
-`file`을 실행하면 32자리 ID가 출력됩니다. 상대는 `list`에서 같은 ID를 확인한 뒤 **예시의 `0123456789abcdef0123456789abcdef`를 실제 ID로 바꿔** `get`을 실행합니다. 이름을 생략하면 원래 이름으로 저장되며, 같은 이름의 파일이 이미 있으면 덮어쓰지 않고 실패합니다. **이전 버전이나 Windows 클라이언트가 올린 파일에는 이름 기록이 없어** 이름을 생략하면 `파일ID.bin`으로 저장됩니다. 이미 올라간 파일의 원래 이름은 자동 복구할 수 없으므로 직접 저장 이름을 지정하거나 다시 업로드하세요. `photo`·`voice`는 최대 128KiB이므로 큰 사진·음성은 `file`로 보내세요. 일반 파일은 서버의 `data/`에 저장됩니다. 대용량 전송에는 속도 제한이 없으므로 PC·네트워크에 부하가 걸릴 수 있습니다. 처음에는 작은 파일로 연결을 확인하세요.
+`file`을 실행하면 32자리 ID가 출력됩니다. 상대는 `list`에서 같은 ID를 확인한 뒤 **예시의 `0123456789abcdef0123456789abcdef`를 실제 ID로 바꿔** `get`을 실행합니다. 이름을 생략하면 원래 이름으로 저장되며, 같은 이름의 파일이 이미 있으면 덮어쓰지 않고 실패합니다. **이전 버전에서 올린 파일에는 이름 기록이 없어** 이름을 생략하면 `파일ID.bin`으로 저장됩니다. 이미 올라간 파일의 원래 이름은 자동 복구할 수 없으므로 직접 저장 이름을 지정하거나 다시 업로드하세요. `photo`·`voice`는 최대 128KiB이므로 큰 사진·음성은 `file`로 보내세요. 일반 파일은 서버의 `data/`에 저장됩니다. 대용량 전송에는 속도 제한이 없으므로 PC·네트워크에 부하가 걸릴 수 있습니다. 처음에는 작은 파일로 연결을 확인하세요.
 
 온라인 인원은 `chat`을 열어 둔 클라이언트만 셉니다. 같은 닉네임으로 두 명이 동시에 입장할 수 없습니다. 정상 종료는 즉시 퇴장으로 표시되고, 연결이 끊기면 약 15초 후 퇴장으로 표시됩니다. 닉네임은 영문·숫자·밑줄 1~20자이며 암호는 없습니다. 임시 클라이언트 ID는 실행할 때 자동 생성됩니다. **`invite.txt`는 서버 인증서를 확인하는 파일이지 입장권이나 사용자 인증 수단이 아닙니다.** 서버 접근 권한은 Tailscale tailnet/ACL로 관리하세요.
 
 ## 다운로드
 
-[최신 Release](https://github.com/nighthawk-761/h3-team-chat/releases/latest)의 **Assets**에서 사용하는 PC에 맞는 파일을 받으세요. Windows에서는 ZIP을 우클릭해 **모두 압축 풀기**를 선택합니다. GitHub의 **Code → Download ZIP**은 실행 파일이 없는 소스 코드입니다.
+[최신 Release](https://github.com/nighthawk-761/h3-team-chat/releases/latest)의 **Assets**에서 Linux/WSL 배포 파일을 받으세요. GitHub의 **Code → Download ZIP**은 실행 파일이 없는 소스 코드입니다.
 
 | 파일 | 들어 있는 것 | 필요한 PC |
 | --- | --- | --- |
-| [h3chat-windows-x64.zip](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-windows-x64.zip) | `h3chat-win.exe` 클라이언트 | Windows 11 클라이언트 |
-| [h3chat-wsl-ubuntu22.04-x64.tar.gz](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.tar.gz) | 서버·클라이언트, 인증서 도구, Windows UDP 중계 실행 파일 | Ubuntu 22.04 x86-64 또는 WSL2 Ubuntu 22.04 |
+| [h3chat-wsl-ubuntu22.04-x64.tar.gz](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.tar.gz) | Linux 서버·클라이언트, 인증서 도구, WSL NAT용 UDP 중계 | Ubuntu 22.04 x86-64 또는 WSL2 Ubuntu 22.04 |
 
-Windows PC 두 대를 클라이언트로 쓸 수 있습니다. **서버는 Linux/WSL에서 실행**해야 하므로, 한 PC가 서버를 맡는다면 그 PC에는 WSL2가 필요합니다. Windows 네이티브 서버 `.exe`는 포함되어 있지 않습니다. 한 파일을 받을 수 있는 사람 수에 별도 제한은 없지만, ID를 알고 서버에 접근할 수 있는 tailnet 사용자라면 누구나 받을 수 있습니다. WSL 중계는 최대 32개의 동시 UDP 연결 매핑을 관리하며, 이는 사용자 수 제한과 다릅니다. 실제 동시 전송량은 PC·디스크·네트워크 성능에 따라 달라집니다.
+서버와 클라이언트는 모두 Linux/WSL에서 실행합니다. 한 파일을 받을 수 있는 사람 수에 별도 제한은 없지만, ID를 알고 서버에 접근할 수 있는 tailnet 사용자라면 누구나 받을 수 있습니다. WSL NAT 중계는 최대 32개의 동시 UDP 연결 매핑을 관리하며, 이는 채팅 사용자 수 제한과 다릅니다. 실제 동시 전송량은 PC·디스크·네트워크 성능에 따라 달라집니다.
 
 ## 준비
 
@@ -75,9 +61,9 @@ Windows PC 두 대를 클라이언트로 쓸 수 있습니다. **서버는 Linux
 
 ### 서버가 WSL2인 경우
 
-WSL 서버는 Windows Tailscale의 IPv4 주소를 자동으로 읽고, ZIP에 포함된 작은 Windows UDP 중계 프로그램을 시작합니다. 중계 프로그램은 **Windows Tailscale IP의 UDP 4433에만** 바인딩하고 WSL 서버로 패킷을 전달합니다. 따라서 WSL NAT에서도 `.wslconfig` 수정이나 `mirrored` 전환이 필요하지 않습니다. Windows와 WSL에 Tailscale을 중복 설치하지 마세요. 중계 프로그램이 Windows 방화벽에 차단되면 이 프로그램의 **Tailscale 피어 UDP 4433 수신만** 허용해야 합니다. 방화벽을 자동으로 변경하지는 않습니다.
+WSL 서버는 Windows Tailscale의 IPv4 주소를 자동으로 읽고, 배포 파일에 포함된 작은 UDP 중계 프로그램을 시작합니다. 중계 프로그램은 **Windows Tailscale IP의 UDP 4433에만** 바인딩하고 WSL 서버로 패킷을 전달합니다. 이 프로그램은 WSL NAT의 서버 접속 경로를 위한 것이며 Windows 채팅 클라이언트가 아닙니다. 따라서 WSL NAT에서도 `.wslconfig` 수정이나 `mirrored` 전환이 필요하지 않습니다. Windows와 WSL에 Tailscale을 중복 설치하지 마세요. 중계 프로그램이 Windows 방화벽에 차단되면 이 프로그램의 **Tailscale 피어 UDP 4433 수신만** 허용해야 합니다. 방화벽을 자동으로 변경하지는 않습니다.
 
-이 개발 환경의 WSL NAT에서 Windows·WSL 클라이언트 연결과 파일 왕복을 확인했습니다. **다른 두 PC 간 Tailscale 연결은 아직 확인하지 못했습니다.**
+이 개발 환경의 WSL NAT에서 WSL 클라이언트 연결과 파일 왕복을 확인했습니다. **다른 두 PC 간 Tailscale 연결은 아직 확인하지 못했습니다.**
 
 ## 서버 실행
 
@@ -92,23 +78,7 @@ cd h3chat-wsl
 
 명령이 Tailscale 이름과 IP를 자동으로 확인하고 `cert.crt`, `cert.key`, `invite.txt`를 생성합니다. WSL에서는 Windows UDP 중계도 함께 시작합니다. 서버 터미널은 켜 둡니다. 직접 주소를 지정하는 `./h3chat.sh server <MagicDNS-이름> <바인딩-주소>`도 로컬 테스트용으로 남아 있습니다.
 
-**`invite.txt`만** 신뢰할 수 있는 방법으로 팀원에게 전달하세요. WSL과 같은 Windows PC로 복사할 때는 WSL에서 `explorer.exe .`를 실행해 열린 탐색기에서 `invite.txt`를 복사할 수 있습니다. 다른 PC에는 사설 파일 전송 등 신뢰할 수 있는 경로를 사용하세요. `cert.key`는 서버 밖으로 보내거나 GitHub에 올리면 안 됩니다. 인증서 유효 기간은 7일입니다. 만료되면 서버를 중지하고 새 폴더에 배포 파일을 다시 풀어 서버 명령을 실행한 뒤, 새 `invite.txt`를 팀원에게 전달하세요.
-
-## Windows 클라이언트
-
-Windows용 ZIP을 압축 해제하고 받은 `invite.txt`를 `h3chat-windows` 폴더에 넣습니다. PowerShell에서 해당 폴더로 이동한 뒤 실행합니다. **실행에는 WSL, Visual Studio, Rust가 필요하지 않습니다.**
-
-```powershell
-.\bin\h3chat-win.exe .\invite.txt alice send "안녕하세요"
-.\bin\h3chat-win.exe .\invite.txt bob list
-.\bin\h3chat-win.exe .\invite.txt alice photo .\picture.png
-.\bin\h3chat-win.exe .\invite.txt bob voice .\greeting.wav
-.\bin\h3chat-win.exe .\invite.txt alice file .\large-video.mp4
-.\bin\h3chat-win.exe .\invite.txt bob get 0123456789abcdef0123456789abcdef .\received-video.mp4
-.\bin\h3chat-win.exe .\invite.txt alice get 2 .\downloaded.png
-```
-
-`file` 명령은 `id 8cb1...`처럼 32자리 ID를 출력합니다. 상대방은 `list`에서 `download: /blob/<ID>`를 확인하고 그 ID를 `get`에 넣습니다. 예시의 32자리 숫자·문자열은 실제 ID로 바꾸세요. 사진·음성의 `download: /file/2`에는 숫자 2를 넣습니다. Windows 클라이언트는 HTTP/3만 사용하고, 서버 인증서가 초대 파일과 일치하는지 확인한 뒤 메시지·파일 본문을 보냅니다.
+**`invite.txt`만** 신뢰할 수 있는 방법으로 팀원에게 전달하세요. WSL에서 Windows 탐색기로 복사하려면 `explorer.exe .`를 실행할 수 있습니다. 다른 PC에는 사설 파일 전송 등 신뢰할 수 있는 경로를 사용하세요. `cert.key`는 서버 밖으로 보내거나 GitHub에 올리면 안 됩니다. 인증서 유효 기간은 7일입니다. 만료되면 서버를 중지하고 새 폴더에 배포 파일을 다시 풀어 서버 명령을 실행한 뒤, 새 `invite.txt`를 팀원에게 전달하세요.
 
 ## WSL/Linux 클라이언트
 
@@ -138,12 +108,11 @@ cd h3chat-wsl
 | 증상 | 확인할 것 |
 | --- | --- |
 | `tailscale ping` 실패 | 두 PC의 Tailscale 로그인, 같은 tailnet, MagicDNS 이름 |
-| Ping은 성공하지만 연결 실패 | 서버·Windows UDP 중계 실행 여부와 Windows 방화벽의 Tailscale UDP 4433 수신. Ping 성공만으로 앱 포트가 열린 것은 아닙니다. |
+| Ping은 성공하지만 연결 실패 | 서버 실행 여부와 WSL NAT인 경우 Windows Tailscale UDP 4433 중계·방화벽 설정. Ping 성공만으로 앱 포트가 열린 것은 아닙니다. |
 | `Server certificate differs from invite` | 서버에서 새 `invite.txt`를 다시 받아 이전 파일을 교체 |
-| Windows HTTP/3 오류 | Windows 11인지, UDP 4433 통신이 가능한지 확인. HTTP/1.1로 자동 전환하지 않습니다. |
 | Linux 실행 파일이 실행되지 않음 | 제공 바이너리는 Ubuntu 22.04 x86-64 기준입니다. 다른 배포판에서는 아래 소스 빌드를 사용하세요. |
 
-Tailscale 없이 WSL/Linux 한 PC에서 기능을 확인하려면 두 터미널을 열어 첫 터미널에서 `./h3chat.sh server localhost localhost`, 둘째 터미널에서 `./h3chat.sh join invite.txt alice send hello`를 실행하세요. Windows `.exe`와 WSL 서버를 같은 PC에서 확인하려면 자동 서버 명령으로 Windows Tailscale UDP 중계를 시작하세요.
+Tailscale 없이 WSL/Linux 한 PC에서 기능을 확인하려면 두 터미널을 열어 첫 터미널에서 `./h3chat.sh server localhost localhost`, 둘째 터미널에서 `./h3chat.sh join invite.txt alice send hello`를 실행하세요. 실제 WSL NAT 경로를 확인할 때는 인자 없는 `./h3chat.sh server`로 UDP 중계를 함께 시작하세요.
 
 ## 소스 빌드와 과제 제출
 
@@ -162,11 +131,11 @@ make cert
 
 서버는 `./h3chat.sh server`(Tailscale 자동 설정) 또는 로컬 시험용 `./h3chat.sh server localhost localhost`로 시작합니다. 다른 터미널에서 서버가 만든 `invite.txt`로 `./h3chat.sh chat invite.txt alice`를 실행합니다. `make cert`는 직접 `bin/server`를 테스트할 때만 필요하며, `h3chat.sh server`는 인증서를 자동 생성합니다.
 
-Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 2022 C++ 도구의 **Developer Command Prompt**에서 `build-windows.cmd`를 실행합니다. 결과물은 `bin\h3chat-win.exe`와 `bin\h3chat-relay-win.exe`입니다. 소스에서 WSL 자동 서버를 실행할 때는 Windows 빌드의 `h3chat-relay-win.exe`를 WSL 프로젝트의 `bin/`에도 복사하세요. WSL 배포 파일에는 이미 들어 있습니다. Linux C 서버는 libev와 quiche, Linux 클라이언트는 `poll()`·UDP 소켓·quiche를 사용합니다. Windows 클라이언트는 OS의 WinHTTP를 사용합니다.
+소스에서 WSL NAT 자동 서버를 실행하려면 Windows Tailscale용 UDP 중계 실행 파일이 필요합니다. 배포 파일에는 이미 들어 있습니다. 직접 빌드할 때만 Visual Studio 2022 **Developer Command Prompt**에서 `build-wsl-relay.cmd`를 실행하고 결과 `bin\h3chat-relay-win.exe`를 WSL 프로젝트의 `bin/`에 복사하세요. Linux C 서버는 libev와 quiche, Linux 클라이언트는 `poll()`·UDP 소켓·quiche를 사용합니다.
 
 ### Linux 클라이언트 구현
 
-기존 Linux 클라이언트의 libev 콜백·전역 요청 상태는 `src/client.c`의 요청별 상태와 `poll()` 이벤트 루프로 교체했습니다. `open_udp()`는 서버 주소를 해석하고 UDP 소켓을 연결해 로컬 주소를 얻습니다. `make_connection()`은 초대 파일 인증서를 신뢰 기준으로 QUIC/TLS를 설정합니다. `flush_packets()`와 `receive_packets()`는 quiche 패킷을 UDP로 주고받고, `perform()`은 QUIC 타이머·핸드셰이크·HTTP/3 이벤트를 진행합니다. `send_body()`는 파일을 16KiB 단위로 읽으며 흐름 제어 때문에 남은 청크를 기억합니다. `process_events()`는 HTTP/3 응답과 `Content-Length`를 확인하고, 다운로드는 새 파일로만 저장하며 실패 시 삭제합니다. `chat()`은 `/join`·`/events`·`/message`·`/leave`를 사용해 접속 상태와 대화를 처리합니다. Windows 클라이언트와 같은 채팅 기록과 파일을 공유합니다.
+`src/client.c`의 `open_udp()`는 서버 주소를 해석하고 UDP 소켓을 연결해 로컬 주소를 얻습니다. `make_connection()`은 초대 파일 인증서를 신뢰 기준으로 QUIC/TLS를 설정합니다. `flush_packets()`와 `receive_packets()`는 quiche 패킷을 UDP로 주고받고, `perform()`은 QUIC 타이머·핸드셰이크·HTTP/3 이벤트를 진행합니다. `send_body()`는 파일을 16KiB 단위로 읽으며 흐름 제어 때문에 남은 청크를 기억합니다. `process_events()`는 HTTP/3 응답과 `Content-Length`를 확인하고, 다운로드는 새 파일로만 저장하며 실패 시 삭제합니다. `chat()`은 `/join`·`/events`·`/message`·`/leave`를 사용해 접속 상태와 대화를 처리합니다.
 
 과제 제출은 소스 코드, Makefile, README를 담은 ZIP으로 하세요. **팀원 이름·학번·실제 담당 작업**을 아래 표와 `src/`의 `Team: TODO` 주석에 채워야 합니다. 현재는 사용자 정보가 없어 자리표시자입니다. 컴파일된 바이너리, `cert.key`, `invite.txt`는 소스 제출물에 포함하지 마세요.
 
@@ -191,6 +160,6 @@ Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 20
 | `GET /file/<id>` | 원본 파일 다운로드 |
 | `GET /blob/<32자리-ID>` | 일반 파일 스트리밍 다운로드. 이름이 저장된 경우 `x-file-name` 응답 헤더 포함 |
 
-이전 클라이언트에서 로컬 Linux와 Windows 네이티브로 각각 **2GiB+1바이트 파일의 업로드·다운로드와 원본 비교**를 확인했습니다. 새 Linux 클라이언트의 자동 테스트에서는 채팅·사진·음성·1MiB 일반 파일 왕복, 한글·공백이 있는 `.mp4` 이름과 확장자 없는 `hi` 이름 보존, 서버 재시작 후 원래 이름으로 다운로드, 기존 파일의 `ID.bin` 대체 이름, 닉네임 중복 거부와 입장·퇴장·시간 초과를 확인했습니다. 로컬 WSL 클라이언트 두 명의 대화형 채팅도 작은 메시지로 확인했습니다. 실제 다른 두 PC 사이의 Tailscale 경로, 32명 동시 채팅과 새 Linux 클라이언트의 2GiB 초과 전송은 확인하지 못했습니다.
+이전 Linux 클라이언트에서 로컬 **2GiB+1바이트 파일의 업로드·다운로드와 원본 비교**를 확인했습니다. 현재 클라이언트의 자동 테스트에서는 채팅·사진·음성·1MiB 일반 파일 왕복, 한글·공백이 있는 `.mp4` 이름과 확장자 없는 `hi` 이름 보존, 서버 재시작 후 원래 이름으로 다운로드, 기존 파일의 `ID.bin` 대체 이름, 닉네임 중복 거부와 입장·퇴장·시간 초과를 확인했습니다. 로컬 WSL 클라이언트 두 명의 대화형 채팅도 작은 메시지로 확인했습니다. 실제 다른 두 PC 사이의 Tailscale 경로, 32명 동시 채팅과 현재 Linux 클라이언트의 2GiB 초과 전송은 확인하지 못했습니다.
 
 이 코드는 **사설 tailnet의 수업 시연용**입니다. 닉네임과 임시 ID는 인증 수단이 아니어서 다른 tailnet 사용자가 닉네임을 사칭할 수 있습니다. quiche 예제에서 가져온 stateless retry 토큰도 예측 가능합니다. 공개 인터넷에 서버를 노출하지 마세요. C 네트워크 코드는 [Cloudflare quiche 예제](https://github.com/cloudflare/quiche/tree/499e8a28828880b43b9c1b4d4a8f9a85c5a98e39/quiche/examples)를 참고했으며 원본 라이선스 고지가 소스에 남아 있습니다.

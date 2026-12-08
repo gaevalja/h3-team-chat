@@ -1,5 +1,6 @@
 // Team: TODO - 제출 전 팀원 이름·학번·실제 담당 작업을 기입하세요.
-// Windows Tailscale IPv4 주소에서 받은 UDP 패킷을 WSL 서버로 전달한다.
+// WSL NAT 서버를 위해 Windows Tailscale IPv4의 UDP 패킷을 WSL로 전달한다.
+// 채팅 클라이언트가 아니며 Windows Tailscale IP를 유지하는 데 필요한 중계다.
 
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
