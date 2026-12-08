@@ -45,6 +45,8 @@
 #include <netdb.h>
 #include <quiche.h>
 
+#include "file_name.h"
+
 #define CID_LEN 16
 #define UDP_SIZE 1200
 #define FILE_CHUNK 16384
@@ -60,12 +62,15 @@ struct request {
     size_t body_len;
     size_t body_sent;
     FILE *upload;
+    char file_name_hex[H3_FILE_NAME_HEX_MAX + 1];
     uint64_t upload_size;
     uint64_t upload_sent;
     uint8_t chunk[FILE_CHUNK];
     size_t chunk_len;
     size_t chunk_sent;
     const char *output_path;
+    char suggested_name[H3_FILE_NAME_MAX + 1];
+    bool auto_name;
     FILE *output;
     FILE *display;
     uint64_t received;
@@ -267,6 +272,10 @@ static int response_header(uint8_t *name, size_t name_len, uint8_t *value,
         }
         req->expected = parsed;
         req->have_length = true;
+    } else if (req->auto_name && name_len == 11 &&
+               memcmp(name, "x-file-name", 11) == 0 &&
+               value_len <= H3_FILE_NAME_HEX_MAX) {
+        h3_file_name_decode((const char *) value, value_len, req->suggested_name);
     }
     return 0;
 }
@@ -298,12 +307,20 @@ static int start_request(struct connection *c, struct request *req) {
         {(uint8_t *) "content-type", 12, (uint8_t *) req->type, strlen(req->type)},
         {(uint8_t *) "content-length", 14, (uint8_t *) length, strlen(length)},
         {(uint8_t *) "x-client-id", 11, NULL, 0},
+        {(uint8_t *) "x-file-name", 11, NULL, 0},
     };
     const char *client_id = getenv("H3_CLIENT_ID");
     size_t header_count = 8;
     if (client_id && *client_id) {
         headers[8].value = (uint8_t *) client_id;
         headers[8].value_len = strlen(client_id);
+        header_count++;
+    }
+    if (req->upload && req->file_name_hex[0]) {
+        headers[header_count] = (quiche_h3_header) {
+            (uint8_t *) "x-file-name", 11,
+            (uint8_t *) req->file_name_hex, strlen(req->file_name_hex)
+        };
         header_count++;
     }
     bool body = req->upload != NULL || req->body_len != 0;
@@ -370,6 +387,8 @@ static int process_events(struct connection *c, struct request *req) {
         if (type == QUICHE_H3_EVENT_HEADERS) {
             if (quiche_h3_event_for_each_header(event, response_header, req) != 0 ||
                 req->status == 0 || !req->have_length) req->failed = true;
+            if (req->auto_name && req->suggested_name[0])
+                req->output_path = req->suggested_name;
             if (!req->failed && req->output_path && req->status == 200) {
                 int fd = open(req->output_path, O_CREAT | O_EXCL | O_WRONLY, 0600);
                 if (fd < 0) { perror("open output"); req->failed = true; }
@@ -564,7 +583,7 @@ static int chat(const char *self, const char *host, const char *port, const char
     pid_t transfer_pid = 0;
     const char *transfer_action = NULL;
     setvbuf(stdin, NULL, _IONBF, 0);
-    puts("Chat mode: type a message, /file <path>, /get <id> <output>, /list, /help, or /quit. New events appear every 2 seconds.");
+    puts("Chat mode: type a message, /file <path>, /get <id> [output], /list, /help, or /quit. New events appear every 2 seconds.");
     if (refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online)) < 0) {
         result = 1;
         goto done;
@@ -601,7 +620,7 @@ static int chat(const char *self, const char *host, const char *port, const char
         if (count && line[count-1] == '\n') line[--count] = '\0';
         if (count && line[count-1] == '\r') line[--count] = '\0';
         if (!strcmp(line, "/quit")) break;
-        if (!strcmp(line, "/help")) { puts("/file <path> uploads; /get <id> <output> downloads; /list refreshes; /quit exits; other text sends a message."); }
+        if (!strcmp(line, "/help")) { puts("/file <path> uploads; /get <id> [output] downloads; /list refreshes; /quit exits; other text sends a message."); }
         else if (!strcmp(line, "/list")) {
             refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online));
         }
@@ -614,16 +633,18 @@ static int chat(const char *self, const char *host, const char *port, const char
                 while (*output == ' ') output++;
             }
             bool blob;
-            if (!*id_or_path || (download && (!output || !*output || !valid_id(id_or_path, &blob))))
+            if (!*id_or_path || (download && !valid_id(id_or_path, &blob)))
                 fprintf(stderr, "usage: /%s %s\n", download ? "get" : "file",
-                        download ? "<id> <output>" : "<path>");
+                        download ? "<id> [output]" : "<path>");
             else if (transfer_pid > 0) fprintf(stderr, "file transfer already in progress\n");
             else {
                 // 큰 파일 전송 중에도 부모 채팅 루프가 접속 상태를 갱신한다.
                 transfer_pid = fork();
                 if (transfer_pid == 0) {
-                    if (download)
+                    if (download && output && *output)
                         execl(self, self, host, port, user, "get", id_or_path, output, (char *) NULL);
+                    else if (download)
+                        execl(self, self, host, port, user, "get", id_or_path, (char *) NULL);
                     else
                         execl(self, self, host, port, user, "file", id_or_path, (char *) NULL);
                     perror("start file transfer");
@@ -637,7 +658,7 @@ static int chat(const char *self, const char *host, const char *port, const char
             }
         }
         else if (!strcmp(line, "/file") || !strcmp(line, "/get")) {
-            fprintf(stderr, "usage: /file <path> or /get <id> <output>\n");
+            fprintf(stderr, "usage: /file <path> or /get <id> [output]\n");
         }
         else if (count > 1024) { fprintf(stderr, "message must be at most 1024 bytes\n"); }
         else if (count > 0) {
@@ -665,12 +686,13 @@ done:
 
 int main(int argc, char **argv) {
     if (argc < 5 || !valid_user(argc >= 4 ? argv[3] : "")) {
-        fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | file <path> | get <id> <output> | chat | enter | leave\n", argv[0]);
+        fprintf(stderr, "usage: %s <host> <port> <user> list | send <text> | photo <jpg/png> | voice <ogg/wav> | file <path> | get <id> [output] | chat | enter | leave\n", argv[0]);
         return 2;
     }
     struct request req = {.method="GET", .path="/events", .type="text/plain",
                           .user=argv[3], .display=stdout};
     char path[64];
+    char default_output[40];
     uint8_t *media = NULL;
     int code = 2;
     if (!strcmp(argv[4], "chat") && argc == 5) return chat(argv[0], argv[1], argv[2], argv[3]);
@@ -695,6 +717,13 @@ int main(int argc, char **argv) {
             return 2;
         }
         req.upload_size = (uint64_t) st.st_size;
+        const char *name = strrchr(argv[5], '/');
+        name = name ? name + 1 : argv[5];
+        if (!h3_file_name_encode(name, req.file_name_hex)) {
+            fprintf(stderr, "invalid file name\n");
+            fclose(req.upload);
+            return 2;
+        }
         req.progress = true;
     } else if ((!strcmp(argv[4], "photo") || !strcmp(argv[4], "voice")) && argc == 6) {
         bool photo = !strcmp(argv[4], "photo");
@@ -717,11 +746,17 @@ int main(int argc, char **argv) {
             free(media); return 2;
         }
         req.body = media;
-    } else if (!strcmp(argv[4], "get") && argc == 7) {
+    } else if (!strcmp(argv[4], "get") && (argc == 6 || argc == 7)) {
         bool blob;
         if (!valid_id(argv[5], &blob)) { fprintf(stderr, "invalid file ID\n"); return 2; }
         snprintf(path, sizeof(path), blob ? "/blob/%s" : "/file/%s", argv[5]);
-        req.path = path; req.output_path = argv[6]; req.progress = true;
+        req.path = path; req.progress = true;
+        if (argc == 7) req.output_path = argv[6];
+        else {
+            snprintf(default_output, sizeof(default_output), "%s.bin", argv[5]);
+            req.output_path = default_output;
+            req.auto_name = true;
+        }
     } else {
         fprintf(stderr, "invalid command\n"); return 2;
     }

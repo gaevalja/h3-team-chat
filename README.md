@@ -40,7 +40,7 @@ cd h3chat-wsl
 ./h3chat.sh chat invite.txt bob
 ```
 
-Linux/WSL에서는 `chat`이 접속 인원·닉네임과 새 메시지, 입장·퇴장을 약 2초마다 보여줍니다. 메시지를 입력하고 Enter를 누르면 전송됩니다. 채팅창에서 `/file /path/to/video.mp4`로 업로드하고, 표시된 32자리 ID를 상대가 `/get 파일ID received.mp4`로 다운로드합니다. 경로에 공백이 있어도 따옴표 없이 입력합니다. 전송 중에도 채팅 상태가 갱신되며, `/quit`으로 나가면 진행 중인 전송이 취소됩니다. Windows 클라이언트는 기존처럼 `list`를 다시 실행해 새 메시지를 확인하며 온라인 인원에 포함되지 않습니다.
+Linux/WSL에서는 `chat`이 접속 인원·닉네임과 새 메시지, 입장·퇴장을 약 2초마다 보여줍니다. 메시지를 입력하고 Enter를 누르면 전송됩니다. 채팅창에서 `/file /path/to/video.mp4`로 업로드하면 원래 파일 이름이 채팅 목록에 표시됩니다. 상대가 `/get 파일ID`를 입력하면 현재 폴더에 원래 이름으로 저장됩니다. 다른 이름으로 받으려면 `/get 파일ID 새이름.mp4`를 입력하세요. 경로에 공백이 있어도 따옴표 없이 입력합니다. 전송 중에도 채팅 상태가 갱신되며, `/quit`으로 나가면 진행 중인 전송이 취소됩니다. Windows 클라이언트는 기존처럼 `list`를 다시 실행해 새 메시지를 확인하며 온라인 인원에 포함되지 않습니다.
 
 ```sh
 ./h3chat.sh join invite.txt bob send '안녕하세요'
@@ -48,10 +48,10 @@ Linux/WSL에서는 `chat`이 접속 인원·닉네임과 새 메시지, 입장·
 ./h3chat.sh join invite.txt bob photo picture.png
 ./h3chat.sh join invite.txt bob voice greeting.wav
 ./h3chat.sh join invite.txt bob file video.mp4
-./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef received.mp4
+./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef
 ```
 
-`file`을 실행하면 32자리 ID가 출력됩니다. 상대는 `list`에서 같은 ID를 확인한 뒤 **예시의 `0123456789abcdef0123456789abcdef`를 실제 ID로 바꿔** `get`을 실행합니다. `photo`·`voice`는 최대 128KiB이므로 큰 사진·음성은 `file`로 보내세요. 일반 파일은 서버의 `data/`에 저장됩니다. 대용량 전송에는 속도 제한이 없으므로 PC·네트워크에 부하가 걸릴 수 있습니다. 처음에는 작은 파일로 연결을 확인하세요.
+`file`을 실행하면 32자리 ID가 출력됩니다. 상대는 `list`에서 같은 ID를 확인한 뒤 **예시의 `0123456789abcdef0123456789abcdef`를 실제 ID로 바꿔** `get`을 실행합니다. 이름을 생략하면 원래 이름으로 저장되며, 같은 이름의 파일이 이미 있으면 덮어쓰지 않고 실패합니다. **이전 버전이나 Windows 클라이언트가 올린 파일에는 이름 기록이 없어** 이름을 생략하면 `파일ID.bin`으로 저장됩니다. 이미 올라간 파일의 원래 이름은 자동 복구할 수 없으므로 직접 저장 이름을 지정하거나 다시 업로드하세요. `photo`·`voice`는 최대 128KiB이므로 큰 사진·음성은 `file`로 보내세요. 일반 파일은 서버의 `data/`에 저장됩니다. 대용량 전송에는 속도 제한이 없으므로 PC·네트워크에 부하가 걸릴 수 있습니다. 처음에는 작은 파일로 연결을 확인하세요.
 
 온라인 인원은 `chat`을 열어 둔 클라이언트만 셉니다. 같은 닉네임으로 두 명이 동시에 입장할 수 없습니다. 정상 종료는 즉시 퇴장으로 표시되고, 연결이 끊기면 약 15초 후 퇴장으로 표시됩니다. 닉네임은 영문·숫자·밑줄 1~20자이며 암호는 없습니다. 임시 클라이언트 ID는 실행할 때 자동 생성됩니다. **`invite.txt`는 서버 인증서를 확인하는 파일이지 입장권이나 사용자 인증 수단이 아닙니다.** 서버 접근 권한은 Tailscale tailnet/ACL로 관리하세요.
 
@@ -121,6 +121,7 @@ cd h3chat-wsl
 ./h3chat.sh join invite.txt alice photo picture.png
 ./h3chat.sh join invite.txt bob voice greeting.wav
 ./h3chat.sh join invite.txt alice file large-video.mp4
+./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef
 ./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef received-video.mp4
 ./h3chat.sh join invite.txt alice get 2 downloaded.png
 ./h3chat.sh join invite.txt alice chat
@@ -128,7 +129,7 @@ cd h3chat-wsl
 
 사용자 이름은 영문·숫자·밑줄 1~20자입니다. 텍스트는 최대 1KiB, JPG/PNG 사진과 OGG/WAV 녹음 파일은 최대 128KiB입니다. 큰 사진·음성도 일반 파일처럼 `file`로 보낼 수 있습니다. 일반 파일은 **최대 16GiB**이며 업로드와 다운로드 중 전체 파일을 메모리에 올리지 않습니다. `get`은 기존 파일을 덮어쓰지 않고, 전송이 실패하면 불완전한 다운로드 파일을 삭제합니다. 음성은 녹음 파일 전송이며 실시간 통화는 아닙니다.
 
-`chat`은 입력한 한 줄을 메시지로 보내고, 2초마다 서버의 `/events`를 다시 읽어 새 항목을 출력합니다. `/file <path>`는 파일을 업로드하고 `/get <id> <output>`은 현재 폴더에 지정한 이름으로 다운로드합니다. 동시에 한 파일만 전송합니다. `/list`는 즉시 새로 고침, `/help`는 명령 안내, `/quit`는 종료입니다. 각 새로 고침은 새 QUIC 연결을 사용하며 서버의 최근 100개 기록만 볼 수 있습니다. `file`과 `get`은 표준 오류에 진행률·평균 MiB/s·QUIC 패킷 수·손실·RTT·혼잡 윈도우·재전송 바이트를 표시합니다. 다른 명령의 QUIC 통계도 `H3_STATS=1 ./bin/client localhost 4433 alice list`처럼 켤 수 있습니다.
+`chat`은 입력한 한 줄을 메시지로 보내고, 2초마다 서버의 `/events`를 다시 읽어 새 항목을 출력합니다. `/file <path>`는 파일을 업로드하고 `/get <id> [output]`은 현재 폴더에 다운로드합니다. 저장 이름을 생략하면 업로드 당시 이름을 사용하며, 이름이 기록되지 않은 파일은 `ID.bin`으로 저장합니다. 동시에 한 파일만 전송합니다. `/list`는 즉시 새로 고침, `/help`는 명령 안내, `/quit`는 종료입니다. 각 새로 고침은 새 QUIC 연결을 사용하며 서버의 최근 100개 기록만 볼 수 있습니다. `file`과 `get`은 표준 오류에 진행률·평균 MiB/s·QUIC 패킷 수·손실·RTT·혼잡 윈도우·재전송 바이트를 표시합니다. 다른 명령의 QUIC 통계도 `H3_STATS=1 ./bin/client localhost 4433 alice list`처럼 켤 수 있습니다.
 
 일반 파일은 서버 배포 폴더의 `data/`에 저장됩니다. 서버와 수신 PC에 파일 크기만큼 디스크 여유 공간이 필요합니다. 서버를 다시 시작해도 `data/`의 파일은 남고 ID로 받을 수 있지만, 최근 100개 항목의 메모리 기록은 사라지므로 ID를 별도로 보관하세요. 파일은 자동 삭제되지 않습니다. 이어받기 기능은 없어 전송이 끊기면 다시 시작해야 합니다. 서버 저장 공간은 운영자가 관리해야 합니다.
 
@@ -184,12 +185,12 @@ Windows 클라이언트와 UDP 중계를 직접 빌드하려면 Visual Studio 20
 | `POST /message` | 텍스트 전송 (`x-user` 헤더) |
 | `POST /photo` | JPEG/PNG 전송 |
 | `POST /voice` | OGG/WAV 전송 |
-| `POST /blob` | 일반 파일 스트리밍 업로드, 최대 16GiB |
+| `POST /blob` | 일반 파일 스트리밍 업로드, 최대 16GiB. Linux 클라이언트는 `x-file-name`에 파일 이름의 16진수 인코딩을 전송 |
 | `POST /join`, `POST /leave` | 임시 클라이언트 ID로 입장·퇴장 |
 | `GET /events` | 온라인 인원·닉네임과 메시지·파일·입퇴장 목록 |
 | `GET /file/<id>` | 원본 파일 다운로드 |
-| `GET /blob/<32자리-ID>` | 일반 파일 스트리밍 다운로드 |
+| `GET /blob/<32자리-ID>` | 일반 파일 스트리밍 다운로드. 이름이 저장된 경우 `x-file-name` 응답 헤더 포함 |
 
-이전 클라이언트에서 로컬 Linux와 Windows 네이티브로 각각 **2GiB+1바이트 파일의 업로드·다운로드와 원본 비교**를 확인했습니다. 새 Linux 클라이언트의 자동 테스트에서는 채팅·사진·음성·1MiB 일반 파일 왕복, 서버 재시작 후 파일 다운로드, 닉네임 중복 거부와 입장·퇴장·시간 초과를 확인했습니다. 로컬 WSL 클라이언트 두 명의 대화형 채팅도 작은 메시지로 확인했습니다. 실제 다른 두 PC 사이의 Tailscale 경로, 32명 동시 채팅과 새 Linux 클라이언트의 2GiB 초과 전송은 확인하지 못했습니다.
+이전 클라이언트에서 로컬 Linux와 Windows 네이티브로 각각 **2GiB+1바이트 파일의 업로드·다운로드와 원본 비교**를 확인했습니다. 새 Linux 클라이언트의 자동 테스트에서는 채팅·사진·음성·1MiB 일반 파일 왕복, 한글·공백이 있는 `.mp4` 이름과 확장자 없는 `hi` 이름 보존, 서버 재시작 후 원래 이름으로 다운로드, 기존 파일의 `ID.bin` 대체 이름, 닉네임 중복 거부와 입장·퇴장·시간 초과를 확인했습니다. 로컬 WSL 클라이언트 두 명의 대화형 채팅도 작은 메시지로 확인했습니다. 실제 다른 두 PC 사이의 Tailscale 경로, 32명 동시 채팅과 새 Linux 클라이언트의 2GiB 초과 전송은 확인하지 못했습니다.
 
 이 코드는 **사설 tailnet의 수업 시연용**입니다. 닉네임과 임시 ID는 인증 수단이 아니어서 다른 tailnet 사용자가 닉네임을 사칭할 수 있습니다. quiche 예제에서 가져온 stateless retry 토큰도 예측 가능합니다. 공개 인터넷에 서버를 노출하지 마세요. C 네트워크 코드는 [Cloudflare quiche 예제](https://github.com/cloudflare/quiche/tree/499e8a28828880b43b9c1b4d4a8f9a85c5a98e39/quiche/examples)를 참고했으며 원본 라이선스 고지가 소스에 남아 있습니다.

@@ -20,11 +20,11 @@ $(QUICHE_DIR)/target/release/libquiche.a: $(QUICHE_DIR)/Cargo.toml
 
 deps: $(QUICHE_DIR)/target/release/libquiche.a
 
-bin/server: src/server.c $(QUICHE_DIR)/target/release/libquiche.a
+bin/server: src/server.c src/file_name.h $(QUICHE_DIR)/target/release/libquiche.a
 	mkdir -p bin
 	$(CC) $(CFLAGS) -o $@ $< $(QUICHE_DIR)/target/release/libquiche.a $(SERVER_LDFLAGS)
 
-bin/client: src/client.c $(QUICHE_DIR)/target/release/libquiche.a
+bin/client: src/client.c src/file_name.h $(QUICHE_DIR)/target/release/libquiche.a
 	mkdir -p bin
 	$(CC) $(CFLAGS) -o $@ $< $(QUICHE_DIR)/target/release/libquiche.a $(LDFLAGS)
 

@@ -47,6 +47,8 @@
 
 #include <quiche.h>
 
+#include "file_name.h"
+
 #define LOCAL_CONN_ID_LEN 16
 
 #define MAX_DATAGRAM_SIZE 1200
@@ -68,6 +70,7 @@ struct request {
     char client_id[33];
     char content_type[32];
     char content_length[32];
+    char file_name_hex[H3_FILE_NAME_HEX_MAX + 1];
     uint8_t *body;
     size_t body_len;
     bool too_large;
@@ -102,6 +105,7 @@ struct item {
     uint8_t *body;
     size_t body_len;
     uint64_t file_size;
+    char file_name[H3_FILE_NAME_MAX + 1];
 };
 
 static struct item items[MAX_ITEMS];
@@ -314,11 +318,13 @@ static int for_each_header(uint8_t *name, size_t name_len,
         dest = req->content_type; cap = sizeof(req->content_type);
     } else if (name_len == 14 && memcmp(name, "content-length", 14) == 0) {
         dest = req->content_length; cap = sizeof(req->content_length);
+    } else if (name_len == 11 && memcmp(name, "x-file-name", 11) == 0) {
+        dest = req->file_name_hex; cap = sizeof(req->file_name_hex);
     }
     if (dest != NULL && value_len < cap) {
         memcpy(dest, value, value_len);
         dest[value_len] = '\0';
-    }
+    } else if (dest != NULL) req->failed = true;
 
     return 0;
 }
@@ -462,13 +468,39 @@ static void reply_file(struct conn_io *conn_io, int64_t stream_id,
     if (r == NULL) { close(fd); return; }
     char length[32];
     snprintf(length, sizeof(length), "%" PRIu64, (uint64_t) statbuf.st_size);
+    char name_hex[H3_FILE_NAME_HEX_MAX + 1] = {0};
+    char name_path[PATH_MAX];
+    if (snprintf(name_path, sizeof(name_path), "%s/%s.name", data_dir, id) <
+        (int) sizeof(name_path)) {
+        int name_fd = open(name_path, O_RDONLY | O_NOFOLLOW);
+        if (name_fd >= 0) {
+            struct stat name_stat;
+            if (fstat(name_fd, &name_stat) == 0 && S_ISREG(name_stat.st_mode) &&
+                name_stat.st_size > 0 && name_stat.st_size <= H3_FILE_NAME_HEX_MAX) {
+                size_t total = 0;
+                while (total < (size_t) name_stat.st_size) {
+                    ssize_t n = read(name_fd, name_hex + total,
+                                     (size_t) name_stat.st_size - total);
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0) break;
+                    total += (size_t) n;
+                }
+                char decoded[H3_FILE_NAME_MAX + 1];
+                if (total != (size_t) name_stat.st_size ||
+                    !h3_file_name_decode(name_hex, total, decoded)) name_hex[0] = '\0';
+            }
+            close(name_fd);
+        }
+    }
     quiche_h3_header headers[] = {
         { (uint8_t *) ":status", 7, (uint8_t *) "200", 3 },
         { (uint8_t *) "content-type", 12, (uint8_t *) "application/octet-stream", 24 },
         { (uint8_t *) "content-length", 14, (uint8_t *) length, strlen(length) },
+        { (uint8_t *) "x-file-name", 11, (uint8_t *) name_hex, strlen(name_hex) },
     };
+    size_t header_count = name_hex[0] ? 4 : 3;
     if (quiche_h3_send_response(conn_io->http3, conn_io->conn, stream_id,
-                                headers, 3, statbuf.st_size == 0) < 0) {
+                                headers, header_count, statbuf.st_size == 0) < 0) {
         close(fd); free(r); return;
     }
     if (statbuf.st_size == 0) { close(fd); free(r); return; }
@@ -536,9 +568,18 @@ static size_t online_count(void) {
 
 static void open_blob_request(struct request *req) {
     req->blob = true;
-    if (!valid_user(req->user) || !parse_file_size(req->content_length, &req->expected_size)) {
+    if (req->failed || !valid_user(req->user) ||
+        !parse_file_size(req->content_length, &req->expected_size)) {
         req->failed = true;
         return;
+    }
+    if (req->file_name_hex[0]) {
+        char decoded[H3_FILE_NAME_MAX + 1];
+        if (!h3_file_name_decode(req->file_name_hex,
+                                 strlen(req->file_name_hex), decoded)) {
+            req->failed = true;
+            return;
+        }
     }
     for (int attempt = 0; attempt < 5; attempt++) {
         uint8_t random_id[16];
@@ -613,6 +654,7 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
             return;
         }
         char final_path[PATH_MAX];
+        char name_path[PATH_MAX];
         char *id_copy = malloc(33);
         if (id_copy == NULL ||
             snprintf(final_path, sizeof(final_path), "%s/%s", data_dir, req->file_id) >=
@@ -628,7 +670,34 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
             return;
         }
         req->file_fd = -1;
+        if (req->file_name_hex[0]) {
+            if (snprintf(name_path, sizeof(name_path), "%s/%s.name", data_dir,
+                         req->file_id) >= (int) sizeof(name_path)) {
+                free(id_copy);
+                reply(conn_io, req->stream_id, "507", "text/plain", (uint8_t *) "storage error\n", 14);
+                return;
+            }
+            int name_fd = open(name_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+            size_t length = strlen(req->file_name_hex);
+            size_t written = 0;
+            if (name_fd >= 0) {
+                while (written < length) {
+                    ssize_t n = write(name_fd, req->file_name_hex + written, length - written);
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0) break;
+                    written += (size_t) n;
+                }
+            }
+            int close_result = name_fd >= 0 ? close(name_fd) : -1;
+            if (written != length || close_result != 0) {
+                if (name_fd >= 0) unlink(name_path);
+                free(id_copy);
+                reply(conn_io, req->stream_id, "507", "text/plain", (uint8_t *) "storage error\n", 14);
+                return;
+            }
+        }
         if (link(req->temp_path, final_path) != 0) {
+            if (req->file_name_hex[0]) unlink(name_path);
             free(id_copy);
             reply(conn_io, req->stream_id, "507", "text/plain", (uint8_t *) "storage error\n", 14);
             return;
@@ -642,6 +711,9 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
         it->body = (uint8_t *) id_copy;
         it->body_len = 32;
         it->file_size = req->received_size;
+        if (req->file_name_hex[0])
+            h3_file_name_decode(req->file_name_hex, strlen(req->file_name_hex),
+                                it->file_name);
         char response[40];
         int n = snprintf(response, sizeof(response), "id %s\n", req->file_id);
         reply(conn_io, req->stream_id, "201", "text/plain", (uint8_t *) response, (size_t) n);
@@ -680,8 +752,9 @@ static void handle_request(struct conn_io *conn_io, struct request *req) {
                 }
             } else if (strcmp(it->kind, "file") == 0) {
                 n = snprintf(output + used, sizeof(output) - used,
-                             "download: /blob/%s (%" PRIu64 " bytes)",
-                             (char *) it->body, it->file_size);
+                             "download: /blob/%s (%" PRIu64 " bytes)%s%s",
+                             (char *) it->body, it->file_size,
+                             it->file_name[0] ? " name: " : "", it->file_name);
                 if (n < 0 || (size_t) n >= sizeof(output) - used) break;
                 used += (size_t) n;
             } else if (strcmp(it->kind, "photo") == 0 || strcmp(it->kind, "voice") == 0) {
