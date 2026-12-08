@@ -2,6 +2,49 @@
 
 Tailscale 네트워크에서 채팅, 사진·녹음 파일, 최대 16GiB의 일반 파일을 주고받는 HTTP/3 과제 프로젝트입니다. 서버와 Linux/WSL 클라이언트는 C와 quiche로 UDP 소켓을 직접 사용합니다. Windows 11 클라이언트는 C++과 Windows WinHTTP의 HTTP/3 기능을 사용합니다.
 
+## 바로 시작하기
+
+**구성:** 서버 PC는 WSL2 Ubuntu 22.04 또는 Linux에서 서버를 실행합니다. 상대 PC는 Windows 11 실행 파일이나 WSL 클라이언트로 접속합니다. 두 PC 모두 같은 Tailscale tailnet에 로그인하세요. WSL을 쓰는 PC의 Tailscale은 Windows에만 설치합니다.
+
+**1. 서버 PC의 WSL에서 다운로드하고 실행**
+
+```sh
+python3 -c 'import urllib.request; urllib.request.urlretrieve("https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-wsl-ubuntu22.04-x64.tar.gz", "h3chat-wsl.tar.gz")'
+tar -xzf h3chat-wsl.tar.gz
+cd h3chat-wsl
+./h3chat.sh server
+```
+
+서버 터미널은 켜 두세요. 이 명령이 만든 `invite.txt`를 상대 PC에 전달합니다. **`cert.key`는 전달하지 마세요.**
+
+**2. Windows 클라이언트에서 접속**
+
+[Windows ZIP 다운로드](https://github.com/nighthawk-761/h3-team-chat/releases/latest/download/h3chat-windows-x64.zip) → 압축 풀기 → 받은 `invite.txt`를 `h3chat-windows` 폴더에 넣기 → 그 폴더에서 PowerShell 열기:
+
+```powershell
+.\bin\h3chat-win.exe .\invite.txt alice send "안녕하세요"
+.\bin\h3chat-win.exe .\invite.txt alice list
+.\bin\h3chat-win.exe .\invite.txt alice photo .\picture.png
+.\bin\h3chat-win.exe .\invite.txt alice voice .\greeting.wav
+.\bin\h3chat-win.exe .\invite.txt alice file .\video.mp4
+.\bin\h3chat-win.exe .\invite.txt alice get 0123456789abcdef0123456789abcdef .\received.mp4
+```
+
+**3. WSL/Linux 클라이언트에서 접속할 때**
+
+자기 PC에서 1번의 다운로드·압축 해제·`cd h3chat-wsl`까지만 실행하고, 서버에서 받은 `invite.txt`를 그 폴더에 넣은 다음:
+
+```sh
+./h3chat.sh join invite.txt bob send '안녕하세요'
+./h3chat.sh join invite.txt bob list
+./h3chat.sh join invite.txt bob photo picture.png
+./h3chat.sh join invite.txt bob voice greeting.wav
+./h3chat.sh join invite.txt bob file video.mp4
+./h3chat.sh join invite.txt bob get 0123456789abcdef0123456789abcdef received.mp4
+```
+
+`file`을 실행하면 32자리 ID가 출력됩니다. 상대는 `list`에서 같은 ID를 확인한 뒤 **예시의 `0123456789abcdef0123456789abcdef`를 실제 ID로 바꿔** `get`을 실행합니다. `photo`·`voice`는 최대 128KiB이므로 큰 사진·음성은 `file`로 보내세요. 일반 파일은 서버의 `data/`에 저장됩니다. 대용량 전송에는 속도 제한이 없으므로 PC·네트워크에 부하가 걸릴 수 있습니다. 처음에는 작은 파일로 연결을 확인하세요.
+
 ## 다운로드
 
 [최신 Release](https://github.com/nighthawk-761/h3-team-chat/releases/latest)의 **Assets**에서 사용하는 PC에 맞는 파일을 받으세요. Windows에서는 ZIP을 우클릭해 **모두 압축 풀기**를 선택합니다. GitHub의 **Code → Download ZIP**은 실행 파일이 없는 소스 코드입니다.
