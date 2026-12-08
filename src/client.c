@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,6 +39,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <netdb.h>
@@ -533,7 +535,7 @@ static int refresh_chat(const char *host, const char *port, const char *user,
     return result == 0 ? shown : -1;
 }
 
-static int chat(const char *host, const char *port, const char *user) {
+static int chat(const char *self, const char *host, const char *port, const char *user) {
     uint8_t random_id[16];
     int random_fd = open("/dev/urandom", O_RDONLY);
     if (random_fd < 0) return 1;
@@ -559,14 +561,27 @@ static int chat(const char *host, const char *port, const char *user) {
     char *line = NULL;
     size_t cap = 0;
     int result = 0;
+    pid_t transfer_pid = 0;
     setvbuf(stdin, NULL, _IONBF, 0);
-    puts("Chat mode: type a message, /list, /help, or /quit. New events appear every 2 seconds.");
+    puts("Chat mode: type a message, /file <path>, /list, /help, or /quit. New events appear every 2 seconds.");
     if (refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online)) < 0) {
         result = 1;
         goto done;
     }
     fputs("> ", stdout); fflush(stdout);
     for (;;) {
+        if (transfer_pid > 0) {
+            int status;
+            pid_t done = waitpid(transfer_pid, &status, WNOHANG);
+            if (done > 0) {
+                printf("\n[file upload %s]\n", WIFEXITED(status) && WEXITSTATUS(status) == 0 ? "complete" : "failed");
+                transfer_pid = 0;
+                fputs("> ", stdout); fflush(stdout);
+            } else if (done < 0 && errno != EINTR) {
+                perror("waitpid");
+                transfer_pid = 0;
+            }
+        }
         struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN};
         int n = poll(&pfd, 1, 2000);
         if (n < 0 && errno == EINTR) continue;
@@ -584,10 +599,26 @@ static int chat(const char *host, const char *port, const char *user) {
         if (count && line[count-1] == '\n') line[--count] = '\0';
         if (count && line[count-1] == '\r') line[--count] = '\0';
         if (!strcmp(line, "/quit")) break;
-        if (!strcmp(line, "/help")) { puts("/list refreshes now; /quit exits; other text sends a message."); }
+        if (!strcmp(line, "/help")) { puts("/file <path> uploads a file; /list refreshes now; /quit exits; other text sends a message."); }
         else if (!strcmp(line, "/list")) {
             refresh_chat(host, port, user, &last_id, last_online, sizeof(last_online));
         }
+        else if (strncmp(line, "/file ", 6) == 0) {
+            if (!line[6]) fprintf(stderr, "usage: /file <path>\n");
+            else if (transfer_pid > 0) fprintf(stderr, "file upload already in progress\n");
+            else {
+                // 큰 파일 전송 중에도 부모 채팅 루프가 접속 상태를 갱신한다.
+                transfer_pid = fork();
+                if (transfer_pid == 0) {
+                    execl(self, self, host, port, user, "file", line + 6, (char *) NULL);
+                    perror("start file upload");
+                    _exit(127);
+                }
+                if (transfer_pid < 0) { perror("fork file upload"); transfer_pid = 0; }
+                else puts("[file upload started]");
+            }
+        }
+        else if (!strcmp(line, "/file")) { fprintf(stderr, "usage: /file <path>\n"); }
         else if (count > 1024) { fprintf(stderr, "message must be at most 1024 bytes\n"); }
         else if (count > 0) {
             struct request req = {.method="POST", .path="/message", .type="text/plain",
@@ -600,6 +631,10 @@ static int chat(const char *host, const char *port, const char *user) {
         fputs("> ", stdout); fflush(stdout);
     }
 done:
+    if (transfer_pid > 0) {
+        kill(transfer_pid, SIGTERM);
+        while (waitpid(transfer_pid, NULL, 0) < 0 && errno == EINTR) {}
+    }
     free(line);
     struct request left = {.method="POST", .path="/leave", .type="text/plain",
                            .user=user, .display=stdout};
@@ -618,7 +653,7 @@ int main(int argc, char **argv) {
     char path[64];
     uint8_t *media = NULL;
     int code = 2;
-    if (!strcmp(argv[4], "chat") && argc == 5) return chat(argv[1], argv[2], argv[3]);
+    if (!strcmp(argv[4], "chat") && argc == 5) return chat(argv[0], argv[1], argv[2], argv[3]);
     if (!strcmp(argv[4], "list") && argc == 5) {
     } else if ((!strcmp(argv[4], "enter") || !strcmp(argv[4], "leave")) && argc == 5) {
         req.method = "POST";
